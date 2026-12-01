@@ -12,8 +12,12 @@ from .model import D, Fill, MarketTick, Order, Quote, Side, floor_step
 class PaperBroker:
     """No API credentials, network calls, or live order submission are possible."""
 
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, *, queue_model: bool = False) -> None:
         self.config = config
+        self.queue_model = queue_model
+        self.queue_consumed_base = D("0")
+        self.queue_blocked_events = 0
+        self.queue_unknown_placements = 0
         self.base_balance = config.initial_base
         self.quote_balance = config.initial_quote
         self.orders: dict[str, Order] = {}
@@ -83,10 +87,33 @@ class PaperBroker:
         if amount <= 0 or amount * quote.price < self.config.min_order_notional:
             return None
         self._order_seq += 1
+        queue_ahead: Decimal | None = None
+        queue_status = "disabled"
+        if self.queue_model:
+            levels = tick.book_bids if quote.side is Side.BUY else tick.book_asks
+            if levels is None:
+                queue_status = "missing_depth"
+            elif (quote.side is Side.BUY and quote.price < levels[-1].price) or (
+                quote.side is Side.SELL and quote.price > levels[-1].price
+            ):
+                queue_status = "outside_observed_depth"
+            else:
+                queue_ahead = sum((
+                    level.quantity for level in levels
+                    if (level.price >= quote.price if quote.side is Side.BUY
+                        else level.price <= quote.price)
+                ), D("0"))
+                # Snapshot shows aggregate displayed volume only. It does not
+                # reveal hidden orders or cancellations. Treat all visible
+                # same/better-priced volume as ahead; do not infer priority.
+                queue_status = "estimated_visible_ahead"
+            if queue_ahead is None:
+                self.queue_unknown_placements += 1
         order = Order(
             order_id=f"PAPER-{self._order_seq:08d}", side=quote.side,
             price=quote.price, quantity=amount, remaining=amount,
             created_at=tick.timestamp,
+            queue_ahead_base=queue_ahead, queue_status=queue_status,
         )
         self.orders[order.order_id] = order
         self.placements += 1
@@ -127,6 +154,11 @@ class PaperBroker:
         c = self.config
         if not tick.external_flow_available:
             return []
+        # The queue estimator must never use aggregate or synthetic legacy
+        # volume as proof that displayed queue-ahead liquidity was consumed.
+        if self.queue_model and (tick.external_trades is None or
+                                 tick.trade_feed_status != "complete"):
+            return []
         if tick.external_trades is not None:
             # Per-execution timestamps rule out fills before the simulated order existed.
             flow = (
@@ -151,8 +183,20 @@ class PaperBroker:
             )
             if not crossed:
                 continue
+            eligible_volume = external_volume
+            if self.queue_model:
+                if order.queue_ahead_base is None:
+                    self.queue_blocked_events += 1
+                    continue
+                consumed = min(order.queue_ahead_base, eligible_volume)
+                order.queue_ahead_base -= consumed
+                self.queue_consumed_base += consumed
+                eligible_volume -= consumed
+                if eligible_volume <= 0:
+                    self.queue_blocked_events += 1
+                    continue
             fill_quantity = floor_step(
-                min(order.remaining, external_volume * c.max_fill_participation),
+                min(order.remaining, eligible_volume * c.max_fill_participation),
                 c.amount_step,
             )
             if fill_quantity <= 0:

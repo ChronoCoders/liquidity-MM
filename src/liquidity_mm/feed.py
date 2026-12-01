@@ -9,7 +9,15 @@ from pathlib import Path
 import random
 from typing import Iterator
 
-from .model import D, ExternalTrade, MarketTick, Side, dec, parse_time
+from .model import BookLevel, D, ExternalTrade, MarketTick, Side, dec, parse_time
+
+
+def _parse_book_level(row: object) -> BookLevel:
+    if isinstance(row, dict) and set(row) == {"price", "quantity"}:
+        return BookLevel(dec(row["price"]), dec(row["quantity"]))
+    if isinstance(row, (list, tuple)) and len(row) == 2:
+        return BookLevel(dec(row[0]), dec(row[1]))
+    raise ValueError("Invalid book depth row")
 
 
 def tick_from_record(record: object) -> MarketTick:
@@ -19,7 +27,7 @@ def tick_from_record(record: object) -> MarketTick:
         "timestamp", "symbol", "best_bid", "best_ask", "external_buy_base",
         "external_sell_base", "external_buy_high", "external_sell_low",
         "external_flow_available", "public_24h_base_volume",
-        "external_trades", "trade_feed_status",
+        "external_trades", "trade_feed_status", "book_bids", "book_asks",
     }
     unknown = set(record) - allowed
     if unknown:
@@ -52,6 +60,14 @@ def tick_from_record(record: object) -> MarketTick:
             if record.get("external_trades") is not None else None
         ),
         trade_feed_status=str(record.get("trade_feed_status", "unspecified")),
+        book_bids=(
+            tuple(_parse_book_level(row) for row in record["book_bids"])
+            if record.get("book_bids") is not None else None
+        ),
+        book_asks=(
+            tuple(_parse_book_level(row) for row in record["book_asks"])
+            if record.get("book_asks") is not None else None
+        ),
         public_24h_base_volume=(
             dec(record["public_24h_base_volume"])
             if record.get("public_24h_base_volume") is not None else None
@@ -223,7 +239,8 @@ class CcxtPublicFeed:
     """
 
     def __init__(self, venue: str, symbol: str, with_24h_volume: bool = False,
-                 with_trades: bool = False, max_trade_pages: int = 3) -> None:
+                 with_trades: bool = False, max_trade_pages: int = 3,
+                 book_depth_levels: int = 5) -> None:
         try:
             import ccxt  # type: ignore[import-not-found]
         except ImportError as exc:
@@ -238,6 +255,9 @@ class CcxtPublicFeed:
         self.symbol = symbol
         self.with_24h_volume = with_24h_volume
         self.with_trades = with_trades
+        if book_depth_levels not in (5, 10, 25, 100, 500):
+            raise ValueError("book_depth_levels must be 5, 10, 25, 100, or 500")
+        self.book_depth_levels = book_depth_levels
         if with_trades and venue != "kraken":
             raise ValueError("Verified public trade parser currently supports kraken only")
         self.trade_collector = (
@@ -249,10 +269,12 @@ class CcxtPublicFeed:
             raise ValueError(f"24-hour ticker statistics unsupported by {venue}")
 
     def poll(self) -> MarketTick:
-        book = self.exchange.fetch_order_book(self.symbol, limit=5)
+        book = self.exchange.fetch_order_book(self.symbol, limit=getattr(self, "book_depth_levels", 5))
         bids, asks = book.get("bids") or [], book.get("asks") or []
         if not bids or not asks:
             raise ValueError("Empty public book")
+        book_bids = tuple(BookLevel(dec(str(row[0])), dec(str(row[1]))) for row in bids)
+        book_asks = tuple(BookLevel(dec(str(row[0])), dec(str(row[1]))) for row in asks)
         public_24h_base_volume = None
         if self.with_24h_volume:
             ticker = self.exchange.fetch_ticker(self.symbol)
@@ -280,6 +302,7 @@ class CcxtPublicFeed:
             public_24h_base_volume=public_24h_base_volume,
             external_trades=trades,
             trade_feed_status=status,
+            book_bids=book_bids, book_asks=book_asks,
         )
 
     def close(self) -> None:

@@ -57,6 +57,20 @@ class ExternalTrade:
 
 
 @dataclass(frozen=True)
+class BookLevel:
+    """One public displayed price level; not an identifiable exchange order."""
+
+    price: Decimal
+    quantity: Decimal
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.price, Decimal) or not self.price.is_finite() or self.price <= 0:
+            raise ValueError("Book level price must be finite and positive")
+        if not isinstance(self.quantity, Decimal) or not self.quantity.is_finite() or self.quantity <= 0:
+            raise ValueError("Book level quantity must be finite and positive")
+
+
+@dataclass(frozen=True)
 class MarketTick:
     timestamp: datetime
     symbol: str
@@ -72,6 +86,8 @@ class MarketTick:
     # None means legacy aggregate scenario data; tuple means exact public executions.
     external_trades: tuple[ExternalTrade, ...] | None = None
     trade_feed_status: str = "unspecified"
+    book_bids: tuple[BookLevel, ...] | None = None
+    book_asks: tuple[BookLevel, ...] | None = None
 
     def __post_init__(self) -> None:
         if self.timestamp.tzinfo is None or self.timestamp.utcoffset() is None:
@@ -87,6 +103,28 @@ class MarketTick:
             not self.public_24h_base_volume.is_finite() or self.public_24h_base_volume < 0
         ):
             raise ValueError("public_24h_base_volume must be nonnegative and finite")
+        for side_name, levels, descending, best in (
+            ("bid", self.book_bids, True, self.best_bid),
+            ("ask", self.book_asks, False, self.best_ask),
+        ):
+            if levels is None:
+                continue
+            if not isinstance(levels, tuple) or not levels or len(levels) > 500:
+                raise ValueError(f"Invalid {side_name} depth")
+            previous = None
+            for level in levels:
+                if not isinstance(level, BookLevel):
+                    raise ValueError("Invalid book depth element")
+                if previous is not None and (
+                    (descending and level.price >= previous) or
+                    (not descending and level.price <= previous)
+                ):
+                    raise ValueError(f"Unsorted or repeated {side_name} depth")
+                previous = level.price
+            if levels[0].price != best:
+                raise ValueError(f"{side_name} depth does not match best price")
+        if (self.book_bids is None) != (self.book_asks is None):
+            raise ValueError("Both sides of book depth must be present")
         if not self.symbol:
             raise ValueError("Empty market symbol")
         for name in ("best_bid", "best_ask"):
@@ -159,6 +197,9 @@ class Order:
     quantity: Decimal
     remaining: Decimal
     created_at: datetime
+    # Only a conservative snapshot-based estimate. Never claim true queue position.
+    queue_ahead_base: Decimal | None = None
+    queue_status: str = "disabled"
 
 
 @dataclass(frozen=True)

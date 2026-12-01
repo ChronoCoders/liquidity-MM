@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "liquidity-mm"
-version = "0.2.0"
+version = "0.3.0"
 description = "Risk-controlled, paper-only market making and genuine volume analytics"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -20,6 +20,9 @@ liquidity-mm = "liquidity_mm.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+liquidity_mm = ["dashboard.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

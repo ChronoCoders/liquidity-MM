@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 from dataclasses import asdict
 from datetime import datetime, timezone
 import csv
@@ -13,6 +14,7 @@ import time
 
 from .config import Config
 from .engine import MakerEngine
+from .dashboard import serve_dashboard, state_for_tick, write_state
 from .feed import CcxtPublicFeed, replay_file, synthetic_feed
 from .model import record_json
 
@@ -55,6 +57,8 @@ def parser() -> argparse.ArgumentParser:
     replay.add_argument("--out", default="runs/replay")
     replay.add_argument("--require-verified-flow", action="store_true",
                         help="Pause and cancel paper quotes on incomplete trade flow")
+    replay.add_argument("--queue-model", action="store_true",
+                        help="Require depth snapshots and model visible liquidity ahead")
     watch = command.add_parser("watch", help="Public CCXT order-book, paper-only quotes")
     watch.add_argument("--venue", default="kraken")
     watch.add_argument("--ticks", type=int, default=20)
@@ -69,15 +73,34 @@ def parser() -> argparse.ArgumentParser:
     )
     watch.add_argument("--max-trade-pages", type=int, default=3,
                        help="Maximum 1000-trade pages per poll (1-10)")
+    watch.add_argument("--queue-model", action="store_true",
+                       help="Enable conservative depth-ahead paper fill model")
+    watch.add_argument("--book-depth", type=int, default=100,
+                       choices=(5, 10, 25, 100, 500),
+                       help="Public order book levels per side (default: 100)")
     watch.add_argument("--out", default="runs/watch")
+    dashboard = command.add_parser("dashboard", help="Local read-only browser dashboard")
+    dashboard.add_argument("--run", default="runs/kraken-queue",
+                           help="Run directory containing dashboard_state.json")
+    dashboard.add_argument("--port", type=int, default=8765,
+                           help="Localhost HTTP port (default: 8765)")
     return root
 
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.command == "dashboard":
+        try:
+            serve_dashboard(Path(args.run), port=args.port)
+            return 0
+        except (OSError, ValueError, KeyboardInterrupt) as exc:
+            print(f"Dashboard stopped: {exc}", file=sys.stderr)
+            return 2 if not isinstance(exc, KeyboardInterrupt) else 130
     source: CcxtPublicFeed | None = None
     engine: MakerEngine | None = None
     market_log = None
+    history: deque[dict[str, str]] = deque(maxlen=120)
+    last_observed_tick = None
     try:
         config = Config.from_file(args.config) if args.config else Config()
         if args.command == "watch" and (args.poll_seconds < 1 or args.ticks <= 0):
@@ -86,11 +109,16 @@ def main(argv: list[str] | None = None) -> int:
             raise ValueError("24-hour ticker polling requires poll-seconds >= 10")
         if args.command == "demo" and args.ticks < 0:
             raise ValueError("Demo tick count cannot be negative")
+        use_queue = args.command in ("watch", "replay") and args.queue_model
+        if use_queue and args.command == "watch" and not args.with_trades:
+            raise ValueError("--queue-model requires --with-trades")
         engine = MakerEngine(config, require_verified_flow=(
             (args.command == "watch" and args.with_trades)
-            or (args.command == "replay" and args.require_verified_flow)
-        ))
+            or (args.command == "replay" and (args.require_verified_flow or use_queue))
+        ), queue_model=use_queue)
         output = Path(args.out)
+        source_label = (args.venue.upper() if args.command == "watch" else
+                        "REPLAY" if args.command == "replay" else "SYNTHETIC DEMO")
         market_path = output / "market_ticks.jsonl"
         if args.command == "replay" and Path(args.file).resolve() == market_path.resolve():
             raise ValueError("Replay input cannot overwrite its own market audit log")
@@ -98,10 +126,15 @@ def main(argv: list[str] | None = None) -> int:
         market_log = market_path.open("w", encoding="utf-8")
 
         def accept(tick):
+            nonlocal last_observed_tick
             # Save the exact public observations used by the paper engine.
             market_log.write(json.dumps(record_json(asdict(tick)), sort_keys=True) + "\n")
             market_log.flush()
             engine.on_tick(tick)
+            last_observed_tick = tick
+            history.append(record_json({"timestamp": tick.timestamp, "mid": tick.mid}))
+            write_state(output, state_for_tick(engine, last_observed_tick, list(history),
+                                                    source_label=source_label))
 
         if args.command == "demo":
             feed = synthetic_feed(config.symbol, args.ticks, args.seed)
@@ -115,9 +148,13 @@ def main(argv: list[str] | None = None) -> int:
                 if engine.halt_reason:
                     break
         else:
+            feed_options = {}
+            if args.queue_model:
+                feed_options["book_depth_levels"] = args.book_depth
             source = CcxtPublicFeed(
                 args.venue, config.symbol, with_24h_volume=args.with_24h_volume,
                 with_trades=args.with_trades, max_trade_pages=args.max_trade_pages,
+                **feed_options,
             )
             for tick_number in range(args.ticks):
                 if tick_number > 0:
@@ -133,16 +170,23 @@ def main(argv: list[str] | None = None) -> int:
                         f"venue_24h_base_volume={tick.public_24h_base_volume} "
                         f"trade_feed={tick.trade_feed_status} "
                         f"external_trades={len(tick.external_trades or ())} "
-                        f"external_base={tick.external_buy_base + tick.external_sell_base}",
+                        f"external_base={tick.external_buy_base + tick.external_sell_base} "
+                        f"book_levels={len(tick.book_bids or ())}/"
+                        f"{len(tick.book_asks or ())} "
+                        f"queue_model={engine.queue_model}",
                         flush=True,
                     )
                 except Exception as exc:
                     # Venue-specific transport exceptions differ across CCXT backends.
                     engine.on_data_error(datetime.now(timezone.utc), str(exc))
+                    write_state(output, state_for_tick(engine, last_observed_tick,
+                                                       list(history), source_label=source_label))
                 if engine.halt_reason:
                     break
         engine.close()
-        export(engine, Path(args.out))
+        export(engine, output)
+        write_state(output, state_for_tick(engine, last_observed_tick, list(history),
+                                                    source_label=source_label))
         print(json.dumps(engine.report(), indent=2, sort_keys=True))
         print(f"Paper-only audit files saved to: {Path(args.out).resolve()}")
         return 2 if engine.halt_reason else 0
@@ -152,6 +196,8 @@ def main(argv: list[str] | None = None) -> int:
             engine.close()
             if hasattr(args, "out"):
                 export(engine, Path(args.out))
+                write_state(Path(args.out), state_for_tick(engine, last_observed_tick,
+                                                           list(history), source_label=source_label))
         return 130
     except Exception as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
@@ -160,6 +206,8 @@ def main(argv: list[str] | None = None) -> int:
             engine.close()
             if hasattr(args, "out"):
                 export(engine, Path(args.out))
+                write_state(Path(args.out), state_for_tick(engine, last_observed_tick,
+                                                           list(history), source_label=source_label))
         return 2
     finally:
         if market_log is not None:

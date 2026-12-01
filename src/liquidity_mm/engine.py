@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections import deque
+from collections import Counter, deque
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
@@ -15,11 +15,15 @@ from .volume import VolumeTracker
 
 
 class MakerEngine:
-    def __init__(self, config: Config, *, require_verified_flow: bool = False) -> None:
+    def __init__(self, config: Config, *, require_verified_flow: bool = False,
+                 queue_model: bool = False) -> None:
         self.config = config
         self.require_verified_flow = require_verified_flow
+        if queue_model and not require_verified_flow:
+            raise ValueError("Queue model requires verified public executions")
+        self.queue_model = queue_model
         self.last_trade_feed_status = "unspecified"
-        self.broker = PaperBroker(config)
+        self.broker = PaperBroker(config, queue_model=queue_model)
         self.strategy = InventoryMaker(config)
         self.volume = VolumeTracker()
         self.previous_tick: MarketTick | None = None
@@ -32,6 +36,7 @@ class MakerEngine:
         self.processed_ticks = 0
         self.last_public_24h_base_volume: Decimal | None = None
         self.skipped_quotes = 0
+        self.cancel_reasons: Counter[str] = Counter()
         self._consecutive_errors = 0
         self._recent_trade_ids: set[str] = set()
         self._recent_trade_queue: deque[str] = deque()
@@ -53,6 +58,7 @@ class MakerEngine:
             return
         self.halt_reason = reason
         cancelled = self.broker.cancel_all()  # Kill-switch cancellations bypass rate limits.
+        self.cancel_reasons[f"halt:{reason}"] += cancelled
         self._event(now, "halt", reason=reason, cancelled=cancelled)
 
     def _check_tick(self, tick: MarketTick) -> str | None:
@@ -87,7 +93,10 @@ class MakerEngine:
                 self.skipped_quotes += 1
                 return
             self.broker.cancel(current.order_id)
-            self._event(tick.timestamp, "cancel", order_id=current.order_id, reason="reprice")
+            cancel_reason = "inventory_limit" if forced_reduce else "reprice"
+            self.cancel_reasons[cancel_reason] += 1
+            self._event(tick.timestamp, "cancel", order_id=current.order_id,
+                        reason=cancel_reason, age_seconds=age, price_change_bps=diff_bps)
         if not self._record_action(tick.timestamp):
             self.skipped_quotes += 1
             return
@@ -100,7 +109,8 @@ class MakerEngine:
         self._event(
             tick.timestamp, "place", order_id=order.order_id, side=order.side,
             price=order.price, quantity=order.quantity, post_only=True,
-            simulated=True,
+            simulated=True, queue_status=order.queue_status,
+            queue_ahead_base=order.queue_ahead_base,
         )
 
     def on_tick(self, tick: MarketTick) -> None:
@@ -142,18 +152,38 @@ class MakerEngine:
         if self.max_drawdown_observed > self.config.max_drawdown_quote:
             self.halt(tick.timestamp, "max_drawdown")
             return
+        if self.queue_model and (tick.external_trades is None or
+                                 tick.trade_feed_status != "complete"):
+            count = self.broker.cancel_all()
+            self.cancel_reasons["trade_flow_not_verified"] += count
+            self._event(tick.timestamp, "pause", reason="trade_flow_not_verified",
+                        cancelled=count, status=tick.trade_feed_status)
+            self.previous_tick = tick
+            self.strategy.update_market(tick)
+            return
+        if self.queue_model and (tick.book_bids is None or tick.book_asks is None):
+            count = self.broker.cancel_all()
+            self.cancel_reasons["book_depth_unavailable"] += count
+            self._event(tick.timestamp, "pause", reason="book_depth_unavailable",
+                        cancelled=count)
+            self.previous_tick = tick
+            self.strategy.update_market(tick)
+            return
         if self.require_verified_flow and not tick.external_flow_available:
             count = self.broker.cancel_all()
+            self.cancel_reasons["trade_flow_unavailable"] += count
             self._event(tick.timestamp, "pause", reason="trade_flow_unavailable",
                         status=tick.trade_feed_status, cancelled=count)
             self.previous_tick = tick
             self.strategy.update_market(tick)
             return
         invalidated = self.broker.cancel_non_post_only(tick)
+        self.cancel_reasons["crossing_book"] += len(invalidated)
         for order_id in invalidated:
             self._event(tick.timestamp, "cancel", order_id=order_id, reason="crossing_book")
         if tick.spread_bps > self.config.max_market_spread_bps:
             count = self.broker.cancel_all()
+            self.cancel_reasons["market_spread_too_wide"] += count
             self._event(tick.timestamp, "pause", reason="market_spread_too_wide", cancelled=count)
             self.previous_tick = tick
             self.strategy.update_market(tick)
@@ -188,6 +218,7 @@ class MakerEngine:
         self._event(now, "data_error", description=description, count=self._consecutive_errors)
         if self.require_verified_flow:
             cancelled = self.broker.cancel_all()
+            self.cancel_reasons["trade_feed_error"] += cancelled
             self._event(now, "pause", reason="trade_feed_error", cancelled=cancelled)
         if self._consecutive_errors >= self.config.max_consecutive_errors:
             self.halt(now, "repeated_data_errors")
@@ -199,6 +230,7 @@ class MakerEngine:
         if now is None:
             now = self.previous_tick.timestamp if self.previous_tick else datetime.now().astimezone()
         count = self.broker.cancel_all()
+        self.cancel_reasons["shutdown"] += count
         self._event(now, "shutdown", cancelled=count)
 
     def report(self) -> dict[str, Any]:
@@ -245,8 +277,38 @@ class MakerEngine:
             "rolling_5m_external_quote_estimate": (
                 volume.external_quote_estimate if volume.coverage == "complete" else None
             ),
+            "cancel_reason_counts": dict(self.cancel_reasons),
+            "queue_model_enabled": self.queue_model,
+            "queue_model_description": (
+                "Visible same/better price depth ahead at placement; public executions "
+                "deplete the estimate; not a proven exchange queue position"
+                if self.queue_model else "disabled"
+            ),
+            "queue_consumed_base": self.broker.queue_consumed_base,
+            "queue_blocked_trade_events": self.broker.queue_blocked_events,
+            "queue_unknown_placements": self.broker.queue_unknown_placements,
+            "last_book_bid_total_base": (
+                sum((level.quantity for level in self.previous_tick.book_bids), D("0"))
+                if self.previous_tick and self.previous_tick.book_bids else None
+            ),
+            "last_book_ask_total_base": (
+                sum((level.quantity for level in self.previous_tick.book_asks), D("0"))
+                if self.previous_tick and self.previous_tick.book_asks else None
+            ),
+            "last_book_bid_levels": (
+                len(self.previous_tick.book_bids) if self.previous_tick and
+                self.previous_tick.book_bids else 0
+            ),
+            "last_book_ask_levels": (
+                len(self.previous_tick.book_asks) if self.previous_tick and
+                self.previous_tick.book_asks else 0
+            ),
             "placements": self.broker.placements, "cancellations": self.broker.cancels,
             "skipped_quotes": self.skipped_quotes, "open_orders": len(self.broker.orders),
-            "fill_model": "Per-execution timestamp-gated hypothetical participation when trade events are supplied; aggregate bounds for legacy scenarios",
+            "fill_model": (
+                "Visible depth-ahead depletion plus timestamp-gated public trades; hypothetical"
+                if self.queue_model else
+                "Timestamp-gated hypothetical trade participation; aggregate legacy replay"
+            ),
             "exchange_reported_volume_includes_paper_fills": False,
         })
