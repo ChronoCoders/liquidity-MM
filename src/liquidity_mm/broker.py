@@ -125,12 +125,25 @@ class PaperBroker:
         """
         new_fills: list[Fill] = []
         c = self.config
-        for resting_side, external_volume, traded_price in (
-            (Side.SELL, tick.external_buy_base, tick.external_buy_high),
-            (Side.BUY, tick.external_sell_base, tick.external_sell_low),
-        ):
+        if not tick.external_flow_available:
+            return []
+        if tick.external_trades is not None:
+            # Per-execution timestamps rule out fills before the simulated order existed.
+            flow = (
+                (Side.SELL if trade.taker_side is Side.BUY else Side.BUY,
+                 trade.quantity, trade.price, trade.timestamp)
+                for trade in tick.external_trades
+            )
+        else:
+            # Legacy, explicitly hypothetical aggregate scenario model.
+            flow = (
+                (Side.SELL, tick.external_buy_base, tick.external_buy_high, tick.timestamp),
+                (Side.BUY, tick.external_sell_base, tick.external_sell_low, tick.timestamp),
+            )
+        for resting_side, external_volume, traded_price, trade_time in flow:
             order = self.get(resting_side)
-            if not order or traded_price is None or external_volume <= 0:
+            if (not order or traded_price is None or external_volume <= 0
+                    or trade_time <= order.created_at):
                 continue
             crossed = (
                 traded_price >= order.price if resting_side is Side.SELL
@@ -147,9 +160,7 @@ class PaperBroker:
             fee = fill_quantity * order.price * c.maker_fee_bps / D("10000")
             if resting_side is Side.BUY:
                 cost = fill_quantity * order.price + fee
-                if cost > self.quote_balance:
-                    continue
-                if self.base_balance + fill_quantity > c.max_base:
+                if cost > self.quote_balance or self.base_balance + fill_quantity > c.max_base:
                     continue
                 self.quote_balance -= cost
                 self.base_balance += fill_quantity
@@ -160,7 +171,7 @@ class PaperBroker:
                 self.quote_balance += fill_quantity * order.price - fee
             order.remaining -= fill_quantity
             fill = Fill(
-                order.order_id, tick.timestamp, resting_side,
+                order.order_id, trade_time, resting_side,
                 order.price, fill_quantity, fee,
             )
             self.fills.append(fill)

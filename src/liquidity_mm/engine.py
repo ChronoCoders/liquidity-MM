@@ -15,8 +15,10 @@ from .volume import VolumeTracker
 
 
 class MakerEngine:
-    def __init__(self, config: Config) -> None:
+    def __init__(self, config: Config, *, require_verified_flow: bool = False) -> None:
         self.config = config
+        self.require_verified_flow = require_verified_flow
+        self.last_trade_feed_status = "unspecified"
         self.broker = PaperBroker(config)
         self.strategy = InventoryMaker(config)
         self.volume = VolumeTracker()
@@ -31,6 +33,9 @@ class MakerEngine:
         self.last_public_24h_base_volume: Decimal | None = None
         self.skipped_quotes = 0
         self._consecutive_errors = 0
+        self._recent_trade_ids: set[str] = set()
+        self._recent_trade_queue: deque[str] = deque()
+        self._most_recent_trade_time: datetime | None = None
 
     def _event(self, when: datetime, event: str, **details: Any) -> None:
         self.events.append(record_json({"timestamp": when, "event": event, **details}))
@@ -105,9 +110,25 @@ class MakerEngine:
         if reason:
             self.halt(tick.timestamp, reason)
             return
+        if tick.external_trades is not None:
+            for trade in tick.external_trades:
+                if trade.trade_id in self._recent_trade_ids:
+                    self.halt(tick.timestamp, "duplicate_public_trade_id")
+                    return
+                if (self._most_recent_trade_time is not None
+                        and trade.timestamp < self._most_recent_trade_time):
+                    self.halt(tick.timestamp, "non_monotonic_public_trade_time")
+                    return
+            for trade in tick.external_trades:
+                self._most_recent_trade_time = trade.timestamp
+                self._recent_trade_ids.add(trade.trade_id)
+                self._recent_trade_queue.append(trade.trade_id)
+                if len(self._recent_trade_queue) > 20000:
+                    self._recent_trade_ids.discard(self._recent_trade_queue.popleft())
         self.processed_ticks += 1
         self.volume.add_market_tick(tick)
         self.last_public_24h_base_volume = tick.public_24h_base_volume
+        self.last_trade_feed_status = tick.trade_feed_status
         equity_before = self.broker.equity(tick.mid)
         if self.start_equity is None:
             self.start_equity = equity_before
@@ -120,6 +141,13 @@ class MakerEngine:
             )
         if self.max_drawdown_observed > self.config.max_drawdown_quote:
             self.halt(tick.timestamp, "max_drawdown")
+            return
+        if self.require_verified_flow and not tick.external_flow_available:
+            count = self.broker.cancel_all()
+            self._event(tick.timestamp, "pause", reason="trade_flow_unavailable",
+                        status=tick.trade_feed_status, cancelled=count)
+            self.previous_tick = tick
+            self.strategy.update_market(tick)
             return
         invalidated = self.broker.cancel_non_post_only(tick)
         for order_id in invalidated:
@@ -134,7 +162,7 @@ class MakerEngine:
         self.volume.record_fills(fills)
         for fill in fills:
             self._event(
-                tick.timestamp, "paper_fill", order_id=fill.order_id,
+                fill.timestamp, "paper_fill", order_id=fill.order_id,
                 side=fill.side, price=fill.price, quantity=fill.quantity,
                 fee_quote=fill.fee_quote,
             )
@@ -155,7 +183,12 @@ class MakerEngine:
     def on_data_error(self, now: datetime, description: str) -> None:
         """Adapter errors are visible and eventually fail closed."""
         self._consecutive_errors += 1
+        self.last_trade_feed_status = "error"
+        self.volume.mark_missing(now)
         self._event(now, "data_error", description=description, count=self._consecutive_errors)
+        if self.require_verified_flow:
+            cancelled = self.broker.cancel_all()
+            self._event(now, "pause", reason="trade_feed_error", cancelled=cancelled)
         if self._consecutive_errors >= self.config.max_consecutive_errors:
             self.halt(now, "repeated_data_errors")
 
@@ -187,6 +220,15 @@ class MakerEngine:
             "paper_filled_base": volume.paper_filled_base,
             "paper_filled_quote": volume.paper_filled_quote,
             "public_reported_24h_base_volume": self.last_public_24h_base_volume,
+            "trade_feed_status": self.last_trade_feed_status,
+            "verified_trade_flow_required": self.require_verified_flow,
+            "rolling_5m_observed_external_base": volume.external_base_total,
+            "rolling_5m_observed_external_buy_base": volume.external_buy_base,
+            "rolling_5m_observed_external_sell_base": volume.external_sell_base,
+            "rolling_5m_public_trade_event_count": volume.external_trade_events,
+            "rolling_5m_observed_public_trade_quote_notional": (
+                volume.observed_public_trade_quote_notional
+            ),
             "public_reported_24h_base_volume_is_rolling": True,
             "rolling_5m_flow_data_coverage": volume.coverage,
             "rolling_5m_flow_available_ticks": volume.market_flow_available_ticks,
@@ -205,6 +247,6 @@ class MakerEngine:
             ),
             "placements": self.broker.placements, "cancellations": self.broker.cancels,
             "skipped_quotes": self.skipped_quotes, "open_orders": len(self.broker.orders),
-            "fill_model": "Bounded hypothetical share of provided external taker flow",
+            "fill_model": "Per-execution timestamp-gated hypothetical participation when trade events are supplied; aggregate bounds for legacy scenarios",
             "exchange_reported_volume_includes_paper_fills": False,
         })

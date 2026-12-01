@@ -36,6 +36,27 @@ class Side(str, Enum):
 
 
 @dataclass(frozen=True)
+class ExternalTrade:
+    """A uniquely identified public execution; side identifies the taker."""
+
+    trade_id: str
+    timestamp: datetime
+    taker_side: Side
+    price: Decimal
+    quantity: Decimal
+
+    def __post_init__(self) -> None:
+        if not self.trade_id or not isinstance(self.taker_side, Side):
+            raise ValueError("Trade requires a unique ID and a known taker side")
+        if self.timestamp.tzinfo is None or self.timestamp.utcoffset() is None:
+            raise ValueError("Trade timestamp must include timezone")
+        if not self.price.is_finite() or self.price <= 0:
+            raise ValueError("Trade price must be positive and finite")
+        if not self.quantity.is_finite() or self.quantity <= 0:
+            raise ValueError("Trade quantity must be positive and finite")
+
+
+@dataclass(frozen=True)
 class MarketTick:
     timestamp: datetime
     symbol: str
@@ -48,6 +69,9 @@ class MarketTick:
     external_sell_low: Decimal | None = None
     external_flow_available: bool = True
     public_24h_base_volume: Decimal | None = None
+    # None means legacy aggregate scenario data; tuple means exact public executions.
+    external_trades: tuple[ExternalTrade, ...] | None = None
+    trade_feed_status: str = "unspecified"
 
     def __post_init__(self) -> None:
         if self.timestamp.tzinfo is None or self.timestamp.utcoffset() is None:
@@ -56,6 +80,7 @@ class MarketTick:
             raise ValueError("external_flow_available must be a boolean")
         if not self.external_flow_available and (
             self.external_buy_base != 0 or self.external_sell_base != 0
+            or bool(self.external_trades)
         ):
             raise ValueError("Missing external trade feed cannot provide trade volume")
         if self.public_24h_base_volume is not None and (
@@ -73,6 +98,34 @@ class MarketTick:
             value = getattr(self, name)
             if not value.is_finite() or value < 0:
                 raise ValueError(f"{name} must be nonnegative and finite")
+        if not isinstance(self.trade_feed_status, str) or not self.trade_feed_status:
+            raise ValueError("trade_feed_status must be a nonempty string")
+        if self.external_trades is not None:
+            if not isinstance(self.external_trades, tuple):
+                raise ValueError("external_trades must be a tuple")
+            ids: set[str] = set()
+            previous_trade_time: datetime | None = None
+            for trade in self.external_trades:
+                if not isinstance(trade, ExternalTrade):
+                    raise ValueError("Invalid external trade")
+                if trade.trade_id in ids:
+                    raise ValueError("Duplicate external trade ID within market tick")
+                if trade.timestamp > self.timestamp:
+                    raise ValueError("External trade is newer than the market tick")
+                if previous_trade_time is not None and trade.timestamp < previous_trade_time:
+                    raise ValueError("External trade timestamps must be monotonic")
+                previous_trade_time = trade.timestamp
+                ids.add(trade.trade_id)
+            buys = tuple(t for t in self.external_trades if t.taker_side is Side.BUY)
+            sells = tuple(t for t in self.external_trades if t.taker_side is Side.SELL)
+            if self.external_buy_base != sum((t.quantity for t in buys), D("0")):
+                raise ValueError("External buy volume does not match trade events")
+            if self.external_sell_base != sum((t.quantity for t in sells), D("0")):
+                raise ValueError("External sell volume does not match trade events")
+            if self.external_buy_high != (max(t.price for t in buys) if buys else None):
+                raise ValueError("External buy price bound does not match trade events")
+            if self.external_sell_low != (min(t.price for t in sells) if sells else None):
+                raise ValueError("External sell price bound does not match trade events")
         for side, volume, limit in (
             ("buy", self.external_buy_base, self.external_buy_high),
             ("sell", self.external_sell_base, self.external_sell_low),

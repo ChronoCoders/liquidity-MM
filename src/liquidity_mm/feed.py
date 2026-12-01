@@ -9,7 +9,7 @@ from pathlib import Path
 import random
 from typing import Iterator
 
-from .model import D, MarketTick, dec, parse_time
+from .model import D, ExternalTrade, MarketTick, Side, dec, parse_time
 
 
 def tick_from_record(record: object) -> MarketTick:
@@ -19,6 +19,7 @@ def tick_from_record(record: object) -> MarketTick:
         "timestamp", "symbol", "best_bid", "best_ask", "external_buy_base",
         "external_sell_base", "external_buy_high", "external_sell_low",
         "external_flow_available", "public_24h_base_volume",
+        "external_trades", "trade_feed_status",
     }
     unknown = set(record) - allowed
     if unknown:
@@ -38,8 +39,19 @@ def tick_from_record(record: object) -> MarketTick:
         ),
         external_flow_available=record.get(
             "external_flow_available",
-            "external_buy_base" in record and "external_sell_base" in record,
+            record.get("external_trades") is not None or (
+                "external_buy_base" in record and "external_sell_base" in record
+            ),
         ),
+        external_trades=(
+            tuple(ExternalTrade(
+                trade_id=str(item["trade_id"]), timestamp=parse_time(item["timestamp"]),
+                taker_side=Side(item["taker_side"]), price=dec(item["price"]),
+                quantity=dec(item["quantity"]),
+            ) for item in record["external_trades"])
+            if record.get("external_trades") is not None else None
+        ),
+        trade_feed_status=str(record.get("trade_feed_status", "unspecified")),
         public_24h_base_volume=(
             dec(record["public_24h_base_volume"])
             if record.get("public_24h_base_volume") is not None else None
@@ -82,14 +94,136 @@ def synthetic_feed(symbol: str, count: int = 100, seed: int = 17) -> Iterator[Ma
         )
 
 
+class KrakenTradeCollector:
+    """Cursor-safe, read-only Kraken spot REST trade ingestion.
+
+    Uses the raw nanosecond cursor, not CCXT's millisecond unified `since`.
+    A bootstrap read is NOT new flow. A saturated/corrupt batch must not be
+    mistaken for complete volume and must not produce paper fills.
+    """
+
+    def __init__(self, exchange: object, market_id: str, *, max_pages: int = 3,
+                 page_size: int = 1000) -> None:
+        if not 1 <= page_size <= 1000 or not 1 <= max_pages <= 10:
+            raise ValueError("Trade page limits out of allowed range")
+        self.exchange = exchange
+        self.market_id = market_id
+        self.max_pages = max_pages
+        self.page_size = page_size
+        self.cursor: str | None = None
+        self.seen: dict[str, ExternalTrade] = {}
+        self.last_page_count = 0
+        self.latest_trade_time: datetime | None = None
+
+    def _request(self, since: str | None) -> tuple[list[object], str]:
+        params: dict[str, object] = {"pair": self.market_id, "count": self.page_size}
+        if since is not None:
+            params["since"] = since
+        getter = getattr(self.exchange, "public_get_trades", None)
+        if getter is None:
+            getter = getattr(self.exchange, "publicGetTrades")
+        response = getter(params)
+        if not isinstance(response, dict) or response.get("error"):
+            raise ValueError("Kraken public trade endpoint reported an error")
+        result = response.get("result")
+        if not isinstance(result, dict):
+            raise ValueError("Invalid Kraken trade result")
+        cursor = str(result.get("last", ""))
+        if not cursor.isascii() or not cursor.isdecimal() or len(cursor) > 30:
+            raise ValueError("Invalid Kraken nanosecond trade cursor")
+        keys = [key for key in result if key != "last"]
+        if len(keys) != 1 or not isinstance(result[keys[0]], list):
+            raise ValueError("Kraken response must contain one market trade list")
+        page = result[keys[0]]
+        if len(page) > self.page_size:
+            raise ValueError("Kraken returned more trades than requested")
+        return page, cursor
+
+    @staticmethod
+    def _parse(raw: object) -> ExternalTrade:
+        if not isinstance(raw, (list, tuple)) or len(raw) < 7:
+            raise ValueError("Kraken trade has no unique execution ID")
+        if isinstance(raw[6], bool) or not str(raw[6]).isascii() or not str(raw[6]).isdecimal():
+            raise ValueError("Invalid Kraken trade ID")
+        side = {"b": Side.BUY, "s": Side.SELL}.get(raw[3])
+        if side is None:
+            raise ValueError("Unknown Kraken taker side")
+        epoch = dec(str(raw[2]))
+        if epoch < 0 or epoch > D("253402300799"):
+            raise ValueError("Invalid Kraken trade timestamp")
+        whole = int(epoch)
+        microseconds = int((epoch - whole) * D("1000000"))
+        timestamp = datetime.fromtimestamp(whole, tz=timezone.utc) + timedelta(
+            microseconds=microseconds
+        )
+        return ExternalTrade(
+            str(raw[6]), timestamp, side, dec(str(raw[0])), dec(str(raw[1]))
+        )
+
+    def poll(self) -> tuple[tuple[ExternalTrade, ...], bool, str]:
+        # Initial seed consumes a past history snapshot without crediting its volume.
+        if self.cursor is None:
+            page, next_cursor = self._request(None)
+            # Seed deduplication only; do not count the historical page.
+            self.seen = {t.trade_id: t for t in (self._parse(x) for x in page)}
+            self.latest_trade_time = (
+                max((t.timestamp for t in self.seen.values()), default=None)
+            )
+            self.cursor = next_cursor
+            self.last_page_count = 1
+            return (), False, "bootstrap"
+
+        cursor = self.cursor
+        pending: dict[str, ExternalTrade] = {}
+        last_timestamp: datetime | None = None
+        for page_number in range(1, self.max_pages + 1):
+            page, next_cursor = self._request(cursor)
+            self.last_page_count = page_number
+            for raw in page:
+                trade = self._parse(raw)
+                if last_timestamp is not None and trade.timestamp < last_timestamp:
+                    raise ValueError("Non-monotonic Kraken trade batch")
+                last_timestamp = trade.timestamp
+                old = self.seen.get(trade.trade_id) or pending.get(trade.trade_id)
+                if old is not None:
+                    if old != trade:
+                        raise ValueError("Conflicting records for Kraken trade ID")
+                    continue
+                if (self.latest_trade_time is not None
+                        and trade.timestamp < self.latest_trade_time):
+                    raise ValueError("Kraken trade time regressed across polls")
+                pending[trade.trade_id] = trade
+            if int(next_cursor) < int(cursor):
+                raise ValueError("Regressed Kraken trade cursor")
+            if len(page) < self.page_size:
+                self.cursor = next_cursor
+                self.seen.update(pending)
+                if pending:
+                    self.latest_trade_time = max(t.timestamp for t in pending.values())
+                # Bounded dedup history is sufficient for typical overlapping pages.
+                if len(self.seen) > 12000:
+                    self.seen = dict(list(self.seen.items())[-6000:])
+                return tuple(pending.values()), True, "complete"
+            if int(next_cursor) == int(cursor):
+                break
+            cursor = next_cursor
+        # An unbounded backlog or non-advancing full page is not complete flow.
+        # Rebootstrap on the next poll, explicitly marking the missing interval.
+        self.cursor = None
+        self.seen.clear()
+        self.latest_trade_time = None
+        return (), False, "page_limit"
+
+
 class CcxtPublicFeed:
     """Public market data ONLY. No credentials or trading endpoints used.
 
-    The CCXT unified trade-side field is venue-specific, so this adapter does
-    not infer aggressor volume or manufacture hypothetical fills.
+    Optional Kraken-only trade ingestion uses documented Kraken taker sides
+    and native nanosecond cursor. No private or order endpoints are used.
     """
 
-    def __init__(self, venue: str, symbol: str, with_24h_volume: bool = False) -> None:
+    def __init__(self, venue: str, symbol: str, with_24h_volume: bool = False,
+                 with_trades: bool = False, max_trade_pages: int = 3) -> None:
         try:
             import ccxt  # type: ignore[import-not-found]
         except ImportError as exc:
@@ -103,6 +237,14 @@ class CcxtPublicFeed:
             raise ValueError(f"Symbol unavailable on {venue}: {symbol}")
         self.symbol = symbol
         self.with_24h_volume = with_24h_volume
+        self.with_trades = with_trades
+        if with_trades and venue != "kraken":
+            raise ValueError("Verified public trade parser currently supports kraken only")
+        self.trade_collector = (
+            KrakenTradeCollector(self.exchange, self.exchange.market(symbol)["id"],
+                                 max_pages=max_trade_pages)
+            if with_trades else None
+        )
         if with_24h_volume and not self.exchange.has.get("fetchTicker"):
             raise ValueError(f"24-hour ticker statistics unsupported by {venue}")
 
@@ -116,16 +258,28 @@ class CcxtPublicFeed:
             ticker = self.exchange.fetch_ticker(self.symbol)
             if ticker.get("baseVolume") is not None:
                 public_24h_base_volume = dec(str(ticker["baseVolume"]))
+        trades: tuple[ExternalTrade, ...] | None = None
+        flow_available = False
+        status = "not_requested"
+        if getattr(self, "trade_collector", None) is not None:
+            trades, flow_available, status = self.trade_collector.poll()
         timestamp = datetime.now(timezone.utc)
+        # Aggregate only the validated, uniquely identified public executions.
+        buys = tuple(t for t in (trades or ()) if t.taker_side is Side.BUY)
+        sells = tuple(t for t in (trades or ()) if t.taker_side is Side.SELL)
         return MarketTick(
             timestamp=timestamp,
             symbol=self.symbol,
             best_bid=dec(str(bids[0][0])),
             best_ask=dec(str(asks[0][0])),
-            # Public book snapshots alone cannot establish trade flow.
-            external_buy_base=D("0"), external_sell_base=D("0"),
-            external_flow_available=False,
+            external_buy_base=sum((t.quantity for t in buys), D("0")),
+            external_sell_base=sum((t.quantity for t in sells), D("0")),
+            external_buy_high=max((t.price for t in buys), default=None),
+            external_sell_low=min((t.price for t in sells), default=None),
+            external_flow_available=flow_available,
             public_24h_base_volume=public_24h_base_volume,
+            external_trades=trades,
+            trade_feed_status=status,
         )
 
     def close(self) -> None:
