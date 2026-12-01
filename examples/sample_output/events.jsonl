@@ -1,0 +1,139 @@
+{"event": "place", "order_id": "PAPER-00000001", "post_only": true, "price": "59935.99", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:00:00+00:00"}
+{"event": "place", "order_id": "PAPER-00000002", "post_only": true, "price": "60080.01", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:00:00+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0048064008", "order_id": "PAPER-00000002", "price": "60080.01", "quantity": "0.00040", "side": "sell", "timestamp": "2026-01-01T00:00:03+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0023974396", "order_id": "PAPER-00000001", "price": "59935.99", "quantity": "0.00020", "side": "buy", "timestamp": "2026-01-01T00:00:03+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000001", "reason": "reprice", "timestamp": "2026-01-01T00:00:06+00:00"}
+{"event": "place", "order_id": "PAPER-00000003", "post_only": true, "price": "59954.18", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:00:06+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000002", "reason": "reprice", "timestamp": "2026-01-01T00:00:06+00:00"}
+{"event": "place", "order_id": "PAPER-00000004", "post_only": true, "price": "60098.25", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:00:06+00:00"}
+{"event": "paper_fill", "fee_quote": "0.003605895", "order_id": "PAPER-00000004", "price": "60098.25", "quantity": "0.00030", "side": "sell", "timestamp": "2026-01-01T00:00:09+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0071945016", "order_id": "PAPER-00000003", "price": "59954.18", "quantity": "0.00060", "side": "buy", "timestamp": "2026-01-01T00:00:09+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000003", "reason": "reprice", "timestamp": "2026-01-01T00:00:09+00:00"}
+{"event": "place", "order_id": "PAPER-00000005", "post_only": true, "price": "59929.88", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:00:09+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000004", "reason": "reprice", "timestamp": "2026-01-01T00:00:09+00:00"}
+{"event": "place", "order_id": "PAPER-00000006", "post_only": true, "price": "60073.90", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:00:09+00:00"}
+{"event": "paper_fill", "fee_quote": "0.004805912", "order_id": "PAPER-00000006", "price": "60073.90", "quantity": "0.00040", "side": "sell", "timestamp": "2026-01-01T00:00:12+00:00"}
+{"event": "paper_fill", "fee_quote": "0.01201478", "order_id": "PAPER-00000006", "price": "60073.90", "quantity": "0.0010", "side": "sell", "timestamp": "2026-01-01T00:00:15+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000005", "reason": "reprice", "timestamp": "2026-01-01T00:00:15+00:00"}
+{"event": "place", "order_id": "PAPER-00000007", "post_only": true, "price": "59947.38", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:00:15+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000006", "reason": "reprice", "timestamp": "2026-01-01T00:00:15+00:00"}
+{"event": "place", "order_id": "PAPER-00000008", "post_only": true, "price": "60091.43", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:00:15+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0023978952", "order_id": "PAPER-00000007", "price": "59947.38", "quantity": "0.00020", "side": "buy", "timestamp": "2026-01-01T00:00:18+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000007", "reason": "reprice", "timestamp": "2026-01-01T00:00:18+00:00"}
+{"event": "place", "order_id": "PAPER-00000009", "post_only": true, "price": "59957.15", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:00:18+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000008", "reason": "reprice", "timestamp": "2026-01-01T00:00:18+00:00"}
+{"event": "place", "order_id": "PAPER-00000010", "post_only": true, "price": "60101.23", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:00:18+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0036060738", "order_id": "PAPER-00000010", "price": "60101.23", "quantity": "0.00030", "side": "sell", "timestamp": "2026-01-01T00:00:21+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000009", "reason": "reprice", "timestamp": "2026-01-01T00:00:21+00:00"}
+{"event": "place", "order_id": "PAPER-00000011", "post_only": true, "price": "59982.44", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:00:21+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000010", "reason": "reprice", "timestamp": "2026-01-01T00:00:21+00:00"}
+{"event": "place", "order_id": "PAPER-00000012", "post_only": true, "price": "60126.58", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:00:21+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0096202528", "order_id": "PAPER-00000012", "price": "60126.58", "quantity": "0.00080", "side": "sell", "timestamp": "2026-01-01T00:00:24+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0143957856", "order_id": "PAPER-00000011", "price": "59982.44", "quantity": "0.00120", "side": "buy", "timestamp": "2026-01-01T00:00:24+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000011", "reason": "reprice", "timestamp": "2026-01-01T00:00:24+00:00"}
+{"event": "place", "order_id": "PAPER-00000013", "post_only": true, "price": "59991.00", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:00:24+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000012", "reason": "reprice", "timestamp": "2026-01-01T00:00:24+00:00"}
+{"event": "place", "order_id": "PAPER-00000014", "post_only": true, "price": "60135.16", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:00:24+00:00"}
+{"event": "paper_fill", "fee_quote": "0.00959856", "order_id": "PAPER-00000013", "price": "59991.00", "quantity": "0.00080", "side": "buy", "timestamp": "2026-01-01T00:00:27+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000013", "reason": "reprice", "timestamp": "2026-01-01T00:00:27+00:00"}
+{"event": "place", "order_id": "PAPER-00000015", "post_only": true, "price": "59978.15", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:00:27+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000014", "reason": "reprice", "timestamp": "2026-01-01T00:00:27+00:00"}
+{"event": "place", "order_id": "PAPER-00000016", "post_only": true, "price": "60122.28", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:00:27+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000015", "reason": "reprice", "timestamp": "2026-01-01T00:00:30+00:00"}
+{"event": "place", "order_id": "PAPER-00000017", "post_only": true, "price": "59998.13", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:00:30+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000016", "reason": "reprice", "timestamp": "2026-01-01T00:00:30+00:00"}
+{"event": "place", "order_id": "PAPER-00000018", "post_only": true, "price": "60142.31", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:00:30+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0083997382", "order_id": "PAPER-00000017", "price": "59998.13", "quantity": "0.00070", "side": "buy", "timestamp": "2026-01-01T00:00:33+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000017", "reason": "reprice", "timestamp": "2026-01-01T00:00:33+00:00"}
+{"event": "place", "order_id": "PAPER-00000019", "post_only": true, "price": "59977.40", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:00:33+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000018", "reason": "reprice", "timestamp": "2026-01-01T00:00:33+00:00"}
+{"event": "place", "order_id": "PAPER-00000020", "post_only": true, "price": "60121.52", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:00:33+00:00"}
+{"event": "paper_fill", "fee_quote": "0.014394576", "order_id": "PAPER-00000019", "price": "59977.40", "quantity": "0.00120", "side": "buy", "timestamp": "2026-01-01T00:00:36+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000019", "reason": "reprice", "timestamp": "2026-01-01T00:00:36+00:00"}
+{"event": "place", "order_id": "PAPER-00000021", "post_only": true, "price": "59960.12", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:00:36+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0108218736", "order_id": "PAPER-00000020", "price": "60121.52", "quantity": "0.00090", "side": "sell", "timestamp": "2026-01-01T00:00:42+00:00"}
+{"event": "paper_fill", "fee_quote": "0.005996012", "order_id": "PAPER-00000021", "price": "59960.12", "quantity": "0.00050", "side": "buy", "timestamp": "2026-01-01T00:00:45+00:00"}
+{"event": "paper_fill", "fee_quote": "0.006012152", "order_id": "PAPER-00000020", "price": "60121.52", "quantity": "0.00050", "side": "sell", "timestamp": "2026-01-01T00:00:48+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0036072912", "order_id": "PAPER-00000020", "price": "60121.52", "quantity": "0.00030", "side": "sell", "timestamp": "2026-01-01T00:00:51+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0047968096", "order_id": "PAPER-00000021", "price": "59960.12", "quantity": "0.00040", "side": "buy", "timestamp": "2026-01-01T00:00:57+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0096194432", "order_id": "PAPER-00000020", "price": "60121.52", "quantity": "0.00080", "side": "sell", "timestamp": "2026-01-01T00:01:00+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0095936192", "order_id": "PAPER-00000021", "price": "59960.12", "quantity": "0.00080", "side": "buy", "timestamp": "2026-01-01T00:01:00+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000021", "reason": "reprice", "timestamp": "2026-01-01T00:01:00+00:00"}
+{"event": "place", "order_id": "PAPER-00000022", "post_only": true, "price": "59975.96", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:01:00+00:00"}
+{"event": "paper_fill", "fee_quote": "0.011995192", "order_id": "PAPER-00000022", "price": "59975.96", "quantity": "0.0010", "side": "buy", "timestamp": "2026-01-01T00:01:03+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000022", "reason": "reprice", "timestamp": "2026-01-01T00:01:06+00:00"}
+{"event": "place", "order_id": "PAPER-00000023", "post_only": true, "price": "59954.91", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:01:06+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000020", "reason": "reprice", "timestamp": "2026-01-01T00:01:06+00:00"}
+{"event": "place", "order_id": "PAPER-00000024", "post_only": true, "price": "60098.98", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:01:06+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000023", "reason": "reprice", "timestamp": "2026-01-01T00:01:09+00:00"}
+{"event": "place", "order_id": "PAPER-00000025", "post_only": true, "price": "59965.90", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:01:09+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000024", "reason": "reprice", "timestamp": "2026-01-01T00:01:09+00:00"}
+{"event": "place", "order_id": "PAPER-00000026", "post_only": true, "price": "60110.00", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:01:09+00:00"}
+{"event": "paper_fill", "fee_quote": "0.013192498", "order_id": "PAPER-00000025", "price": "59965.90", "quantity": "0.00110", "side": "buy", "timestamp": "2026-01-01T00:01:15+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000025", "reason": "reprice", "timestamp": "2026-01-01T00:01:15+00:00"}
+{"event": "place", "order_id": "PAPER-00000027", "post_only": true, "price": "59915.77", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:01:15+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000026", "reason": "reprice", "timestamp": "2026-01-01T00:01:15+00:00"}
+{"event": "place", "order_id": "PAPER-00000028", "post_only": true, "price": "60059.75", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:01:15+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000027", "reason": "reprice", "timestamp": "2026-01-01T00:01:18+00:00"}
+{"event": "place", "order_id": "PAPER-00000029", "post_only": true, "price": "59930.75", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:01:18+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000028", "reason": "reprice", "timestamp": "2026-01-01T00:01:18+00:00"}
+{"event": "place", "order_id": "PAPER-00000030", "post_only": true, "price": "60074.77", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:01:18+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0048059816", "order_id": "PAPER-00000030", "price": "60074.77", "quantity": "0.00040", "side": "sell", "timestamp": "2026-01-01T00:01:21+00:00"}
+{"event": "paper_fill", "fee_quote": "0.001198615", "order_id": "PAPER-00000029", "price": "59930.75", "quantity": "0.00010", "side": "buy", "timestamp": "2026-01-01T00:01:21+00:00"}
+{"event": "paper_fill", "fee_quote": "0.010787535", "order_id": "PAPER-00000029", "price": "59930.75", "quantity": "0.00090", "side": "buy", "timestamp": "2026-01-01T00:01:24+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000029", "reason": "reprice", "timestamp": "2026-01-01T00:01:27+00:00"}
+{"event": "place", "order_id": "PAPER-00000031", "post_only": true, "price": "59938.09", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:01:27+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000030", "reason": "reprice", "timestamp": "2026-01-01T00:01:27+00:00"}
+{"event": "place", "order_id": "PAPER-00000032", "post_only": true, "price": "60082.13", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:01:27+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000031", "reason": "reprice", "timestamp": "2026-01-01T00:01:30+00:00"}
+{"event": "place", "order_id": "PAPER-00000033", "post_only": true, "price": "59959.07", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:01:30+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000032", "reason": "reprice", "timestamp": "2026-01-01T00:01:30+00:00"}
+{"event": "place", "order_id": "PAPER-00000034", "post_only": true, "price": "60103.15", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:01:30+00:00"}
+{"event": "paper_fill", "fee_quote": "0.011991814", "order_id": "PAPER-00000033", "price": "59959.07", "quantity": "0.0010", "side": "buy", "timestamp": "2026-01-01T00:01:33+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000033", "reason": "reprice", "timestamp": "2026-01-01T00:01:33+00:00"}
+{"event": "place", "order_id": "PAPER-00000035", "post_only": true, "price": "59949.00", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:01:33+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000034", "reason": "reprice", "timestamp": "2026-01-01T00:01:33+00:00"}
+{"event": "place", "order_id": "PAPER-00000036", "post_only": true, "price": "60093.06", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:01:33+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000035", "reason": "reprice", "timestamp": "2026-01-01T00:01:36+00:00"}
+{"event": "place", "order_id": "PAPER-00000037", "post_only": true, "price": "59937.02", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:01:36+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000036", "reason": "reprice", "timestamp": "2026-01-01T00:01:36+00:00"}
+{"event": "place", "order_id": "PAPER-00000038", "post_only": true, "price": "60081.05", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:01:36+00:00"}
+{"event": "paper_fill", "fee_quote": "0.001201621", "order_id": "PAPER-00000038", "price": "60081.05", "quantity": "0.00010", "side": "sell", "timestamp": "2026-01-01T00:01:42+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000037", "reason": "reprice", "timestamp": "2026-01-01T00:01:45+00:00"}
+{"event": "place", "order_id": "PAPER-00000039", "post_only": true, "price": "59924.14", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:01:45+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000038", "reason": "reprice", "timestamp": "2026-01-01T00:01:45+00:00"}
+{"event": "place", "order_id": "PAPER-00000040", "post_only": true, "price": "60068.14", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:01:45+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0012013628", "order_id": "PAPER-00000040", "price": "60068.14", "quantity": "0.00010", "side": "sell", "timestamp": "2026-01-01T00:01:48+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0095878624", "order_id": "PAPER-00000039", "price": "59924.14", "quantity": "0.00080", "side": "buy", "timestamp": "2026-01-01T00:01:48+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000039", "reason": "reprice", "timestamp": "2026-01-01T00:01:48+00:00"}
+{"event": "place", "order_id": "PAPER-00000041", "post_only": true, "price": "59932.37", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:01:48+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0036040884", "order_id": "PAPER-00000040", "price": "60068.14", "quantity": "0.00030", "side": "sell", "timestamp": "2026-01-01T00:01:51+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0084095396", "order_id": "PAPER-00000040", "price": "60068.14", "quantity": "0.00070", "side": "sell", "timestamp": "2026-01-01T00:01:57+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0107878266", "order_id": "PAPER-00000041", "price": "59932.37", "quantity": "0.00090", "side": "buy", "timestamp": "2026-01-01T00:01:57+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0036040884", "order_id": "PAPER-00000040", "price": "60068.14", "quantity": "0.00030", "side": "sell", "timestamp": "2026-01-01T00:02:00+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000041", "reason": "reprice", "timestamp": "2026-01-01T00:02:00+00:00"}
+{"event": "place", "order_id": "PAPER-00000042", "post_only": true, "price": "59960.77", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:02:00+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0084095396", "order_id": "PAPER-00000040", "price": "60068.14", "quantity": "0.00070", "side": "sell", "timestamp": "2026-01-01T00:02:03+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000040", "reason": "crossing_book", "timestamp": "2026-01-01T00:02:06+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000042", "reason": "reprice", "timestamp": "2026-01-01T00:02:06+00:00"}
+{"event": "place", "order_id": "PAPER-00000043", "post_only": true, "price": "59999.48", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:02:06+00:00"}
+{"event": "place", "order_id": "PAPER-00000044", "post_only": true, "price": "60143.66", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:02:06+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0107999064", "order_id": "PAPER-00000043", "price": "59999.48", "quantity": "0.00090", "side": "buy", "timestamp": "2026-01-01T00:02:09+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000043", "reason": "reprice", "timestamp": "2026-01-01T00:02:09+00:00"}
+{"event": "place", "order_id": "PAPER-00000045", "post_only": true, "price": "59985.52", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:02:09+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000044", "reason": "reprice", "timestamp": "2026-01-01T00:02:09+00:00"}
+{"event": "place", "order_id": "PAPER-00000046", "post_only": true, "price": "60129.67", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:02:09+00:00"}
+{"event": "paper_fill", "fee_quote": "0.0108233406", "order_id": "PAPER-00000046", "price": "60129.67", "quantity": "0.00090", "side": "sell", "timestamp": "2026-01-01T00:02:12+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000045", "reason": "reprice", "timestamp": "2026-01-01T00:02:12+00:00"}
+{"event": "place", "order_id": "PAPER-00000047", "post_only": true, "price": "59986.49", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:02:15+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000047", "reason": "reprice", "timestamp": "2026-01-01T00:02:18+00:00"}
+{"event": "place", "order_id": "PAPER-00000048", "post_only": true, "price": "59996.48", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:02:18+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000046", "reason": "reprice", "timestamp": "2026-01-01T00:02:18+00:00"}
+{"event": "place", "order_id": "PAPER-00000049", "post_only": true, "price": "60140.65", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:02:18+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000048", "reason": "reprice", "timestamp": "2026-01-01T00:02:21+00:00"}
+{"event": "place", "order_id": "PAPER-00000050", "post_only": true, "price": "59982.50", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:02:21+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000049", "reason": "reprice", "timestamp": "2026-01-01T00:02:21+00:00"}
+{"event": "cancel", "order_id": "PAPER-00000050", "reason": "reprice", "timestamp": "2026-01-01T00:02:27+00:00"}
+{"event": "place", "order_id": "PAPER-00000051", "post_only": true, "price": "59960.53", "quantity": "0.004", "side": "buy", "simulated": true, "timestamp": "2026-01-01T00:02:27+00:00"}
+{"event": "place", "order_id": "PAPER-00000052", "post_only": true, "price": "60104.61", "quantity": "0.004", "side": "sell", "simulated": true, "timestamp": "2026-01-01T00:02:27+00:00"}
+{"cancelled": 2, "event": "shutdown", "timestamp": "2026-01-01T00:02:27+00:00"}

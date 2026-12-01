@@ -1,0 +1,210 @@
+"""Event-driven paper engine with cancel-on-risk, action budget and audit log."""
+
+from __future__ import annotations
+
+from collections import deque
+from datetime import datetime, timedelta
+from decimal import Decimal
+from typing import Any
+
+from .broker import PaperBroker
+from .config import Config
+from .model import D, MarketTick, Quote, Side, record_json
+from .strategy import InventoryMaker
+from .volume import VolumeTracker
+
+
+class MakerEngine:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.broker = PaperBroker(config)
+        self.strategy = InventoryMaker(config)
+        self.volume = VolumeTracker()
+        self.previous_tick: MarketTick | None = None
+        self.start_equity: Decimal | None = None
+        self.high_water_equity: Decimal | None = None
+        self.max_drawdown_observed = D("0")
+        self.halt_reason: str | None = None
+        self.events: list[dict[str, Any]] = []
+        self.action_times: deque[datetime] = deque()
+        self.processed_ticks = 0
+        self.last_public_24h_base_volume: Decimal | None = None
+        self.skipped_quotes = 0
+        self._consecutive_errors = 0
+
+    def _event(self, when: datetime, event: str, **details: Any) -> None:
+        self.events.append(record_json({"timestamp": when, "event": event, **details}))
+
+    def _record_action(self, now: datetime) -> bool:
+        while self.action_times and self.action_times[0] <= now - timedelta(seconds=60):
+            self.action_times.popleft()
+        if len(self.action_times) >= self.config.max_order_actions_per_minute:
+            return False
+        self.action_times.append(now)
+        return True
+
+    def halt(self, now: datetime, reason: str) -> None:
+        if self.halt_reason is not None:
+            return
+        self.halt_reason = reason
+        cancelled = self.broker.cancel_all()  # Kill-switch cancellations bypass rate limits.
+        self._event(now, "halt", reason=reason, cancelled=cancelled)
+
+    def _check_tick(self, tick: MarketTick) -> str | None:
+        if tick.symbol != self.config.symbol:
+            return "unexpected_symbol"
+        if self.previous_tick is not None:
+            delta_seconds = (tick.timestamp - self.previous_tick.timestamp).total_seconds()
+            if delta_seconds <= 0:
+                return "non_monotonic_timestamp"
+            if delta_seconds > self.config.max_gap_seconds:
+                return "market_data_gap"
+            change_bps = abs(tick.mid / self.previous_tick.mid - 1) * D("10000")
+            if change_bps > self.config.max_tick_change_bps:
+                return "excessive_price_change"
+        return None
+
+    def _refresh(self, quote: Quote, tick: MarketTick) -> None:
+        current = self.broker.get(quote.side)
+        if current is not None:
+            age = (tick.timestamp - current.created_at).total_seconds()
+            diff_bps = abs(current.price / quote.price - 1) * D("10000")
+            # Relative quantity target is only checked for forced inventory control.
+            forced_reduce = (
+                quote.side is Side.BUY and
+                self.broker.base_balance + self.broker.pending_buys() > self.config.max_base
+            )
+            if age < self.config.min_quote_lifetime_seconds or (
+                diff_bps < self.config.quote_refresh_bps and not forced_reduce
+            ):
+                return
+            if not self._record_action(tick.timestamp):
+                self.skipped_quotes += 1
+                return
+            self.broker.cancel(current.order_id)
+            self._event(tick.timestamp, "cancel", order_id=current.order_id, reason="reprice")
+        if not self._record_action(tick.timestamp):
+            self.skipped_quotes += 1
+            return
+        order = self.broker.place(quote, tick)
+        if order is None:
+            # Failed preflight does not represent an exchange API action.
+            self.action_times.pop()
+            self.skipped_quotes += 1
+            return
+        self._event(
+            tick.timestamp, "place", order_id=order.order_id, side=order.side,
+            price=order.price, quantity=order.quantity, post_only=True,
+            simulated=True,
+        )
+
+    def on_tick(self, tick: MarketTick) -> None:
+        if self.halt_reason is not None:
+            return
+        reason = self._check_tick(tick)
+        if reason:
+            self.halt(tick.timestamp, reason)
+            return
+        self.processed_ticks += 1
+        self.volume.add_market_tick(tick)
+        self.last_public_24h_base_volume = tick.public_24h_base_volume
+        equity_before = self.broker.equity(tick.mid)
+        if self.start_equity is None:
+            self.start_equity = equity_before
+            self.high_water_equity = equity_before
+        if self.high_water_equity is not None:
+            self.high_water_equity = max(self.high_water_equity, equity_before)
+        if self.high_water_equity is not None:
+            self.max_drawdown_observed = max(
+                self.max_drawdown_observed, self.high_water_equity - equity_before
+            )
+        if self.max_drawdown_observed > self.config.max_drawdown_quote:
+            self.halt(tick.timestamp, "max_drawdown")
+            return
+        invalidated = self.broker.cancel_non_post_only(tick)
+        for order_id in invalidated:
+            self._event(tick.timestamp, "cancel", order_id=order_id, reason="crossing_book")
+        if tick.spread_bps > self.config.max_market_spread_bps:
+            count = self.broker.cancel_all()
+            self._event(tick.timestamp, "pause", reason="market_spread_too_wide", cancelled=count)
+            self.previous_tick = tick
+            self.strategy.update_market(tick)
+            return
+        fills = self.broker.process_external_flow(tick)
+        self.volume.record_fills(fills)
+        for fill in fills:
+            self._event(
+                tick.timestamp, "paper_fill", order_id=fill.order_id,
+                side=fill.side, price=fill.price, quantity=fill.quantity,
+                fee_quote=fill.fee_quote,
+            )
+        equity_after = self.broker.equity(tick.mid)
+        if self.high_water_equity is not None:
+            self.high_water_equity = max(self.high_water_equity, equity_after)
+            self.max_drawdown_observed = max(
+                self.max_drawdown_observed, self.high_water_equity - equity_after
+            )
+            if self.max_drawdown_observed > self.config.max_drawdown_quote:
+                self.halt(tick.timestamp, "max_drawdown")
+                return
+        self.strategy.update_market(tick)
+        for quote in self.strategy.generate(tick, self.broker.base_balance):
+            self._refresh(quote, tick)
+        self.previous_tick = tick
+
+    def on_data_error(self, now: datetime, description: str) -> None:
+        """Adapter errors are visible and eventually fail closed."""
+        self._consecutive_errors += 1
+        self._event(now, "data_error", description=description, count=self._consecutive_errors)
+        if self._consecutive_errors >= self.config.max_consecutive_errors:
+            self.halt(now, "repeated_data_errors")
+
+    def on_data_recovered(self) -> None:
+        self._consecutive_errors = 0
+
+    def close(self, now: datetime | None = None) -> None:
+        if now is None:
+            now = self.previous_tick.timestamp if self.previous_tick else datetime.now().astimezone()
+        count = self.broker.cancel_all()
+        self._event(now, "shutdown", cancelled=count)
+
+    def report(self) -> dict[str, Any]:
+        mid = self.previous_tick.mid if self.previous_tick else D("0")
+        equity = self.broker.equity(mid)
+        volume = self.volume.summary()
+        return record_json({
+            "mode": "PAPER_ONLY", "symbol": self.config.symbol,
+            "ticks": self.processed_ticks, "halt_reason": self.halt_reason,
+            "starting_equity_quote": self.start_equity,
+            "ending_equity_quote": equity if self.previous_tick else None,
+            "mark_to_market_pnl_quote": equity - self.start_equity if self.start_equity is not None else None,
+            "max_equity_drawdown_quote": (
+                self.max_drawdown_observed if self.high_water_equity is not None else None
+            ),
+            "base_balance": self.broker.base_balance,
+            "quote_balance": self.broker.quote_balance,
+            "paper_fills_count": len(self.broker.fills),
+            "paper_filled_base": volume.paper_filled_base,
+            "paper_filled_quote": volume.paper_filled_quote,
+            "public_reported_24h_base_volume": self.last_public_24h_base_volume,
+            "public_reported_24h_base_volume_is_rolling": True,
+            "rolling_5m_flow_data_coverage": volume.coverage,
+            "rolling_5m_flow_available_ticks": volume.market_flow_available_ticks,
+            "rolling_5m_flow_missing_ticks": volume.market_flow_missing_ticks,
+            "rolling_5m_external_buy_base": (
+                volume.external_buy_base if volume.coverage == "complete" else None
+            ),
+            "rolling_5m_external_sell_base": (
+                volume.external_sell_base if volume.coverage == "complete" else None
+            ),
+            "rolling_5m_external_base": (
+                volume.external_base_total if volume.coverage == "complete" else None
+            ),
+            "rolling_5m_external_quote_estimate": (
+                volume.external_quote_estimate if volume.coverage == "complete" else None
+            ),
+            "placements": self.broker.placements, "cancellations": self.broker.cancels,
+            "skipped_quotes": self.skipped_quotes, "open_orders": len(self.broker.orders),
+            "fill_model": "Bounded hypothetical share of provided external taker flow",
+            "exchange_reported_volume_includes_paper_fills": False,
+        })

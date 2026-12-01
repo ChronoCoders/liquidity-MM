@@ -1,0 +1,173 @@
+"""A deterministic paper broker with real reservations and no internal crossing."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from decimal import Decimal
+
+from .config import Config
+from .model import D, Fill, MarketTick, Order, Quote, Side, floor_step
+
+
+class PaperBroker:
+    """No API credentials, network calls, or live order submission are possible."""
+
+    def __init__(self, config: Config) -> None:
+        self.config = config
+        self.base_balance = config.initial_base
+        self.quote_balance = config.initial_quote
+        self.orders: dict[str, Order] = {}
+        self.fills: list[Fill] = []
+        self._order_seq = 0
+        self.cancels = 0
+        self.placements = 0
+
+    def get(self, side: Side) -> Order | None:
+        return next((o for o in self.orders.values() if o.side is side), None)
+
+    def available_quote(self) -> Decimal:
+        fee = 1 + self.config.maker_fee_bps / D("10000")
+        reserved = sum(
+            (o.remaining * o.price * fee for o in self.orders.values() if o.side is Side.BUY),
+            D("0"),
+        )
+        return max(D("0"), self.quote_balance - reserved)
+
+    def available_base(self) -> Decimal:
+        reserved = sum(
+            (o.remaining for o in self.orders.values() if o.side is Side.SELL), D("0")
+        )
+        return max(D("0"), self.base_balance - reserved)
+
+    def pending_buys(self) -> Decimal:
+        return sum((o.remaining for o in self.orders.values() if o.side is Side.BUY), D("0"))
+
+    def can_quote(self, quote: Quote, tick: MarketTick) -> bool:
+        if self.get(quote.side) is not None:
+            return False
+        if quote.price <= 0 or quote.quantity <= 0:
+            return False
+        crosses_public_book = (
+            quote.price >= tick.best_ask if quote.side is Side.BUY
+            else quote.price <= tick.best_bid
+        )
+        if crosses_public_book:
+            return False
+        opposite = self.get(Side.SELL if quote.side is Side.BUY else Side.BUY)
+        if opposite is not None:
+            if quote.side is Side.BUY and quote.price >= opposite.price:
+                return False
+            if quote.side is Side.SELL and quote.price <= opposite.price:
+                return False
+        return True
+
+    def affordable_quantity(self, quote: Quote) -> Decimal:
+        c = self.config
+        quantity = min(quote.quantity, c.max_order_notional / quote.price)
+        if quote.side is Side.BUY:
+            fee_factor = 1 + c.maker_fee_bps / D("10000")
+            max_spend = self.available_quote() * c.max_quote_usage_fraction
+            quantity = min(
+                quantity,
+                max_spend / (quote.price * fee_factor),
+                c.max_base - self.base_balance - self.pending_buys(),
+            )
+        else:
+            quantity = min(quantity, self.available_base())
+        return floor_step(max(D("0"), quantity), c.amount_step)
+
+    def place(self, quote: Quote, tick: MarketTick) -> Order | None:
+        if not self.can_quote(quote, tick):
+            return None
+        amount = self.affordable_quantity(quote)
+        if amount <= 0 or amount * quote.price < self.config.min_order_notional:
+            return None
+        self._order_seq += 1
+        order = Order(
+            order_id=f"PAPER-{self._order_seq:08d}", side=quote.side,
+            price=quote.price, quantity=amount, remaining=amount,
+            created_at=tick.timestamp,
+        )
+        self.orders[order.order_id] = order
+        self.placements += 1
+        return order
+
+    def cancel(self, order_id: str) -> bool:
+        if order_id not in self.orders:
+            return False
+        del self.orders[order_id]
+        self.cancels += 1
+        return True
+
+    def cancel_all(self) -> int:
+        count = len(self.orders)
+        for order_id in list(self.orders):
+            self.cancel(order_id)
+        return count
+
+    def cancel_non_post_only(self, tick: MarketTick) -> list[str]:
+        """Fail closed when old resting quotes would cross today's public book."""
+        expired: list[str] = []
+        for order in list(self.orders.values()):
+            if (order.side is Side.BUY and order.price >= tick.best_ask) or (
+                order.side is Side.SELL and order.price <= tick.best_bid
+            ):
+                expired.append(order.order_id)
+                self.cancel(order.order_id)
+        return expired
+
+    def process_external_flow(self, tick: MarketTick) -> list[Fill]:
+        """Conservative capacity-capped hypothetical fills against EXTERNAL taker flow.
+
+        Only a trade bound crossing a resting order can cause a fill. It does not
+        infer fills from candle highs/lows, strategy cancellations, or self-orders.
+        These fills are simulated and are NOT evidence of executable queue priority.
+        """
+        new_fills: list[Fill] = []
+        c = self.config
+        for resting_side, external_volume, traded_price in (
+            (Side.SELL, tick.external_buy_base, tick.external_buy_high),
+            (Side.BUY, tick.external_sell_base, tick.external_sell_low),
+        ):
+            order = self.get(resting_side)
+            if not order or traded_price is None or external_volume <= 0:
+                continue
+            crossed = (
+                traded_price >= order.price if resting_side is Side.SELL
+                else traded_price <= order.price
+            )
+            if not crossed:
+                continue
+            fill_quantity = floor_step(
+                min(order.remaining, external_volume * c.max_fill_participation),
+                c.amount_step,
+            )
+            if fill_quantity <= 0:
+                continue
+            fee = fill_quantity * order.price * c.maker_fee_bps / D("10000")
+            if resting_side is Side.BUY:
+                cost = fill_quantity * order.price + fee
+                if cost > self.quote_balance:
+                    continue
+                if self.base_balance + fill_quantity > c.max_base:
+                    continue
+                self.quote_balance -= cost
+                self.base_balance += fill_quantity
+            else:
+                if fill_quantity > self.base_balance:
+                    continue
+                self.base_balance -= fill_quantity
+                self.quote_balance += fill_quantity * order.price - fee
+            order.remaining -= fill_quantity
+            fill = Fill(
+                order.order_id, tick.timestamp, resting_side,
+                order.price, fill_quantity, fee,
+            )
+            self.fills.append(fill)
+            new_fills.append(fill)
+            if order.remaining == 0:
+                del self.orders[order.order_id]
+        return new_fills
+
+    def equity(self, mid: Decimal) -> Decimal:
+        return self.quote_balance + self.base_balance * mid
