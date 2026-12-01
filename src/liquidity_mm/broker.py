@@ -114,6 +114,7 @@ class PaperBroker:
             price=quote.price, quantity=amount, remaining=amount,
             created_at=tick.timestamp,
             queue_ahead_base=queue_ahead, queue_status=queue_status,
+            arrival_mid=tick.mid,
         )
         self.orders[order.order_id] = order
         self.placements += 1
@@ -216,7 +217,7 @@ class PaperBroker:
             order.remaining -= fill_quantity
             fill = Fill(
                 order.order_id, trade_time, resting_side,
-                order.price, fill_quantity, fee,
+                order.price, fill_quantity, fee, order.arrival_mid,
             )
             self.fills.append(fill)
             new_fills.append(fill)

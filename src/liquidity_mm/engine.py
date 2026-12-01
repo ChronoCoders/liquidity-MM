@@ -12,6 +12,7 @@ from .config import Config
 from .model import D, MarketTick, Quote, Side, record_json
 from .strategy import InventoryMaker
 from .volume import VolumeTracker
+from .performance import PerformanceRecorder
 
 
 class MakerEngine:
@@ -26,6 +27,7 @@ class MakerEngine:
         self.broker = PaperBroker(config, queue_model=queue_model)
         self.strategy = InventoryMaker(config)
         self.volume = VolumeTracker()
+        self.performance = PerformanceRecorder(config)
         self.previous_tick: MarketTick | None = None
         self.start_equity: Decimal | None = None
         self.high_water_equity: Decimal | None = None
@@ -150,7 +152,9 @@ class MakerEngine:
                 self.max_drawdown_observed, self.high_water_equity - equity_before
             )
         if self.max_drawdown_observed > self.config.max_drawdown_quote:
+            self.previous_tick = tick
             self.halt(tick.timestamp, "max_drawdown")
+            self.performance.observe(tick, self.broker)
             return
         if self.queue_model and (tick.external_trades is None or
                                  tick.trade_feed_status != "complete"):
@@ -160,6 +164,7 @@ class MakerEngine:
                         cancelled=count, status=tick.trade_feed_status)
             self.previous_tick = tick
             self.strategy.update_market(tick)
+            self.performance.observe(tick, self.broker)
             return
         if self.queue_model and (tick.book_bids is None or tick.book_asks is None):
             count = self.broker.cancel_all()
@@ -168,6 +173,7 @@ class MakerEngine:
                         cancelled=count)
             self.previous_tick = tick
             self.strategy.update_market(tick)
+            self.performance.observe(tick, self.broker)
             return
         if self.require_verified_flow and not tick.external_flow_available:
             count = self.broker.cancel_all()
@@ -176,6 +182,7 @@ class MakerEngine:
                         status=tick.trade_feed_status, cancelled=count)
             self.previous_tick = tick
             self.strategy.update_market(tick)
+            self.performance.observe(tick, self.broker)
             return
         invalidated = self.broker.cancel_non_post_only(tick)
         self.cancel_reasons["crossing_book"] += len(invalidated)
@@ -187,6 +194,7 @@ class MakerEngine:
             self._event(tick.timestamp, "pause", reason="market_spread_too_wide", cancelled=count)
             self.previous_tick = tick
             self.strategy.update_market(tick)
+            self.performance.observe(tick, self.broker)
             return
         fills = self.broker.process_external_flow(tick)
         self.volume.record_fills(fills)
@@ -203,12 +211,15 @@ class MakerEngine:
                 self.max_drawdown_observed, self.high_water_equity - equity_after
             )
             if self.max_drawdown_observed > self.config.max_drawdown_quote:
+                self.previous_tick = tick
                 self.halt(tick.timestamp, "max_drawdown")
+                self.performance.observe(tick, self.broker)
                 return
         self.strategy.update_market(tick)
         for quote in self.strategy.generate(tick, self.broker.base_balance):
             self._refresh(quote, tick)
         self.previous_tick = tick
+        self.performance.observe(tick, self.broker)
 
     def on_data_error(self, now: datetime, description: str) -> None:
         """Adapter errors are visible and eventually fail closed."""
@@ -238,6 +249,7 @@ class MakerEngine:
         equity = self.broker.equity(mid)
         volume = self.volume.summary()
         return record_json({
+            **self.performance.summary(),
             "mode": "PAPER_ONLY", "symbol": self.config.symbol,
             "ticks": self.processed_ticks, "halt_reason": self.halt_reason,
             "starting_equity_quote": self.start_equity,

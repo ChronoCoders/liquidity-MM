@@ -19,6 +19,7 @@ class Config:
     initial_base: Decimal = D("0.05")
     initial_quote: Decimal = D("5000")
     target_base: Decimal = D("0.05")
+    initial_base_cost_per_unit: Decimal | None = None
     max_base: Decimal = D("0.10")
     base_order_amount: Decimal = D("0.004")
     max_order_notional: Decimal = D("500")
@@ -57,6 +58,12 @@ class Config:
             is_invalid = number <= 0 if name in positive else number < 0
             if is_invalid:
                 raise ValueError(f"{name} outside allowed range")
+        if self.initial_base_cost_per_unit is not None and (
+            not isinstance(self.initial_base_cost_per_unit, Decimal) or
+            not self.initial_base_cost_per_unit.is_finite() or
+            self.initial_base_cost_per_unit <= 0
+        ):
+            raise ValueError("initial_base_cost_per_unit must be a positive finite decimal")
         if self.initial_base > self.max_base or self.target_base > self.max_base:
             raise ValueError("base inventory exceeds max_base")
         if not D("0") < self.max_quote_usage_fraction <= D("1"):
@@ -81,7 +88,9 @@ class Config:
         defaults = cls()
         for key, raw in data.items():
             default = getattr(defaults, key)
-            if isinstance(default, Decimal):
+            if key == "initial_base_cost_per_unit":
+                converted[key] = dec(raw) if raw is not None else None
+            elif isinstance(default, Decimal):
                 converted[key] = dec(raw)
             elif isinstance(default, int):
                 if isinstance(raw, bool) or not isinstance(raw, int):

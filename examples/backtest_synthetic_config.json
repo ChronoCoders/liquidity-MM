@@ -1,0 +1,13 @@
+{
+  "initial_quote": "1000",
+  "initial_base": "0.05",
+  "target_base": "0.05",
+  "max_base": "0.5",
+  "base_order_amount": "0.01",
+  "max_order_notional": "100",
+  "min_order_notional": "0.5",
+  "max_fill_participation": "1",
+  "quote_refresh_bps": "10000",
+  "min_quote_lifetime_seconds": 0,
+  "max_market_spread_bps": "300"
+}

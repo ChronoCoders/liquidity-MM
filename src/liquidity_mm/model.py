@@ -200,6 +200,7 @@ class Order:
     # Only a conservative snapshot-based estimate. Never claim true queue position.
     queue_ahead_base: Decimal | None = None
     queue_status: str = "disabled"
+    arrival_mid: Decimal | None = None
 
 
 @dataclass(frozen=True)
@@ -210,6 +211,7 @@ class Fill:
     price: Decimal
     quantity: Decimal
     fee_quote: Decimal
+    arrival_mid: Decimal | None = None
 
     @property
     def notional(self) -> Decimal:

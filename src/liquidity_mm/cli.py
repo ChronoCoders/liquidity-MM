@@ -13,6 +13,7 @@ import sys
 import time
 
 from .config import Config
+from .backtest import run_backtest
 from .engine import MakerEngine
 from .dashboard import serve_dashboard, state_for_tick, write_state
 from .feed import CcxtPublicFeed, replay_file, synthetic_feed
@@ -30,12 +31,20 @@ def export(engine: MakerEngine, destination: Path) -> None:
     )
     with (destination / "paper_fills.csv").open("w", newline="", encoding="utf-8") as handle:
         writer = csv.writer(handle)
-        writer.writerow(["timestamp", "order_id", "side", "price", "quantity", "fee_quote"])
+        writer.writerow(["timestamp", "order_id", "side", "price", "quantity", "fee_quote", "arrival_mid"])
         for fill in engine.broker.fills:
             writer.writerow([
                 fill.timestamp.isoformat(), fill.order_id, fill.side.value,
                 str(fill.price), str(fill.quantity), str(fill.fee_quote),
+                str(fill.arrival_mid) if fill.arrival_mid is not None else "",
             ])
+    if engine.performance.equity_curve:
+        with (destination / "equity_curve.csv").open("w", newline="", encoding="utf-8") as handle:
+            field_names = list(asdict(engine.performance.equity_curve[0]))
+            writer = csv.DictWriter(handle, fieldnames=field_names)
+            writer.writeheader()
+            for point in engine.performance.equity_curve:
+                writer.writerow(record_json(asdict(point)))
     (destination / "effective_config.json").write_text(
         json.dumps(record_json(asdict(engine.config)), indent=2, sort_keys=True) + "\n",
         encoding="utf-8",
@@ -59,6 +68,13 @@ def parser() -> argparse.ArgumentParser:
                         help="Pause and cancel paper quotes on incomplete trade flow")
     replay.add_argument("--queue-model", action="store_true",
                         help="Require depth snapshots and model visible liquidity ahead")
+    backtest = command.add_parser("backtest", help="Verified public-trade/depth historical paper backtest")
+    backtest.add_argument("--file", required=True, help="Recorded JSONL ticks with depth and individual trades")
+    backtest.add_argument("--out", default="runs/backtest", help="New/empty output directory")
+    backtest.add_argument("--fee-grid-bps", default=None,
+                          help="Optional comma-separated maker fee scenarios (baseline always included)")
+    backtest.add_argument("--adverse-cost-grid-bps", default="0,1,5,10",
+                          help="Ex-post hypothetical additional adverse cost (bps), not measured slippage")
     watch = command.add_parser("watch", help="Public CCXT order-book, paper-only quotes")
     watch.add_argument("--venue", default="kraken")
     watch.add_argument("--ticks", type=int, default=20)
@@ -96,6 +112,17 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, KeyboardInterrupt) as exc:
             print(f"Dashboard stopped: {exc}", file=sys.stderr)
             return 2 if not isinstance(exc, KeyboardInterrupt) else 130
+    if args.command == "backtest":
+        try:
+            config = Config.from_file(args.config) if args.config else Config()
+            result = run_backtest(config, filename=args.file, out=args.out,
+                                  fee_grid=args.fee_grid_bps,
+                                  adverse_cost_grid=args.adverse_cost_grid_bps)
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 0
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
     source: CcxtPublicFeed | None = None
     engine: MakerEngine | None = None
     market_log = None

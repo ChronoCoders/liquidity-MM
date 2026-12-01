@@ -35,13 +35,14 @@ def state_for_tick(engine: MakerEngine, tick: MarketTick | None,
             "trade_feed_status": tick.trade_feed_status,
         })
     return record_json({
-        "version": "0.3.0",
+        "version": "0.4.0",
         "mode": "PAPER_ONLY",
         "market_source": source_label,
         "snapshot_generated_at": datetime.now(timezone.utc),
         "report": engine.report(),
         "market": market,
         "price_history": history[-120:],
+        "equity_history": [asdict(p) for p in engine.performance.equity_curve[-120:]],
         "open_paper_orders": [asdict(order) for order in engine.broker.orders.values()],
         "recent_events": engine.events[-50:],
         "disclaimer": "Paper quotes and fills are hypothetical; public book/trades are observed.",
@@ -77,6 +78,22 @@ def make_handler(run_dir: Path) -> type[BaseHTTPRequestHandler]:
             path = self.path.split("?", 1)[0]
             if path == "/":
                 self._reply(200, dashboard_html, "text/html; charset=utf-8")
+            elif path == "/api/scenarios":
+                try:
+                    p = run_dir / "scenarios.json"
+                    if not p.is_file():
+                        content = b'{"mode":"PAPER_ONLY","scenarios":[]}'
+                    else:
+                        if p.stat().st_size > 500_000:
+                            raise ValueError("Scenario data too large")
+                        data = json.loads(p.read_text(encoding="utf-8"))
+                        if (not isinstance(data, dict) or data.get("mode") != "PAPER_ONLY"
+                                or not isinstance(data.get("scenarios"), list)):
+                            raise ValueError("Invalid scenario data")
+                        content = json.dumps(data, separators=(",", ":")).encode("utf-8")
+                    self._reply(200, content, "application/json; charset=utf-8")
+                except (OSError, ValueError, json.JSONDecodeError):
+                    self._reply(503, b'{"error":"scenarios_unavailable"}', "application/json")
             elif path == "/api/state":
                 try:
                     data = read_state(run_dir)
