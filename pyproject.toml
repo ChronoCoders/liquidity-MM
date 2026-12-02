@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "liquidity-mm"
-version = "0.5.3"
-description = "Risk-controlled, paper-only market making and genuine volume analytics"
+version = "0.6.0"
+description = "Risk-controlled, market making with opt-in Kraken Spot execution and paper research"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "MIT"}
@@ -13,7 +13,7 @@ authors = [{name = "Liquidity MM contributors"}]
 dependencies = []
 
 [project.optional-dependencies]
-marketdata = ["ccxt>=4.4,<5"]
+marketdata = ["ccxt>=4.5.95,<4.6"]
 
 [project.scripts]
 liquidity-mm = "liquidity_mm.cli:main"

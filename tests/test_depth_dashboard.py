@@ -274,4 +274,4 @@ class QueueEvidenceTests(unittest.TestCase):
 class PackageVersionTests(unittest.TestCase):
     def test_package_version_matches_release(self):
         import liquidity_mm
-        self.assertEqual(liquidity_mm.__version__, '0.5.3')
+        self.assertEqual(liquidity_mm.__version__, '0.6.0')

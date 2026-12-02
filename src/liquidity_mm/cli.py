@@ -1,4 +1,4 @@
-"""Entry point for safe paper trading, historical replay, and public book watch."""
+"""Entry point for paper research and explicitly armed Kraken Spot execution."""
 
 from __future__ import annotations
 
@@ -56,7 +56,7 @@ def export(engine: MakerEngine, destination: Path) -> None:
 
 def parser() -> argparse.ArgumentParser:
     root = argparse.ArgumentParser(
-        prog="liquidity-mm", description="Risk-controlled PAPER ONLY market maker"
+        prog="liquidity-mm", description="Paper research and opt-in Kraken Spot market maker"
     )
     root.add_argument("--config", default=None, help="Optional strict JSON config")
     command = root.add_subparsers(dest="command", required=True)
@@ -117,6 +117,16 @@ def parser() -> argparse.ArgumentParser:
                        choices=(5, 10, 25, 100, 500),
                        help="Public order book levels per side (default: 100)")
     watch.add_argument("--out", default="runs/watch")
+    live_check = command.add_parser("live-check", help="Read-only Kraken private account preflight")
+    live = command.add_parser("live", help="Explicitly armed real Kraken Spot maker orders")
+    live.add_argument("--arm-live", required=True,
+                      help="Must equal I_UNDERSTAND_LIVE_ORDERS")
+    live.add_argument("--max-order-notional-quote", required=True)
+    live.add_argument("--max-drawdown-quote", required=True)
+    live.add_argument("--cycles", type=int, default=10)
+    live.add_argument("--poll-seconds", type=int, default=10)
+    live.add_argument("--out", default="runs/live-kraken")
+    live.add_argument("--stop-file", default=None)
     dashboard = command.add_parser("dashboard", help="Local read-only browser dashboard")
     dashboard.add_argument("--run", default="runs/kraken-queue",
                            help="Run directory containing dashboard_state.json")
@@ -127,6 +137,34 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
+    if args.command == "live-check":
+        try:
+            from .live import live_check
+            config = Config.from_file(args.config) if args.config else Config()
+            print(json.dumps(live_check(config), indent=2, sort_keys=True))
+            return 0
+        except Exception as exc:
+            print(f"ERROR: LIVE CHECK FAILED ({type(exc).__name__})", file=sys.stderr)
+            return 2
+    if args.command == "live":
+        try:
+            from .live import LiveLimits, run_live
+            from .model import dec
+            import os
+            if args.arm_live != "I_UNDERSTAND_LIVE_ORDERS" or os.environ.get("LIQUIDITY_MM_LIVE") != "YES":
+                raise ValueError("LIVE mode requires explicit CLI and environment activation")
+            config = Config.from_file(args.config) if args.config else Config()
+            limits = LiveLimits(dec(args.max_order_notional_quote),
+                                dec(args.max_drawdown_quote), args.cycles, args.poll_seconds)
+            result = run_live(config, limits, Path(args.out),
+                              consent_token=args.arm_live,
+                              stop_file=Path(args.stop_file) if args.stop_file else None)
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 0
+        except BaseException as exc:
+            print(f"ERROR: LIVE STOPPED ({type(exc).__name__}); check Kraken open orders and live audit",
+                  file=sys.stderr)
+            return 130 if isinstance(exc, KeyboardInterrupt) else 2
     if args.command == "dashboard":
         try:
             serve_dashboard(Path(args.run), port=args.port)
