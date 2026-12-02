@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from collections import Counter
 from decimal import Decimal
 
 from .config import Config
@@ -25,6 +26,9 @@ class PaperBroker:
         self._order_seq = 0
         self.cancels = 0
         self.placements = 0
+        self.execution_diagnostics: Counter[str] = Counter()
+        self.price_miss_distances_bps: list[Decimal] = []
+        self.price_contact_volume_base = D("0")
 
     def get(self, side: Side) -> Order | None:
         return next((o for o in self.orders.values() if o.side is side), None)
@@ -174,20 +178,43 @@ class PaperBroker:
                 (Side.BUY, tick.external_sell_base, tick.external_sell_low, tick.timestamp),
             )
         for resting_side, external_volume, traded_price, trade_time in flow:
+            observed = tick.external_trades is not None
+            if observed:
+                self.execution_diagnostics["public_trade_events"] += 1
             order = self.get(resting_side)
-            if (not order or traded_price is None or external_volume <= 0
-                    or trade_time <= order.created_at):
+            if not order:
+                if observed:
+                    self.execution_diagnostics["no_opposite_resting_quote"] += 1
                 continue
+            if observed:
+                self.execution_diagnostics["with_opposite_resting_quote"] += 1
+            if traded_price is None or external_volume <= 0 or trade_time <= order.created_at:
+                if observed:
+                    self.execution_diagnostics["not_after_quote_creation"] += 1
+                continue
+            if observed:
+                self.execution_diagnostics["after_quote_creation"] += 1
             crossed = (
                 traded_price >= order.price if resting_side is Side.SELL
                 else traded_price <= order.price
             )
             if not crossed:
+                if observed:
+                    self.execution_diagnostics["price_not_reached"] += 1
+                    if len(self.price_miss_distances_bps) < 50000:
+                        self.price_miss_distances_bps.append(
+                            abs(traded_price - order.price) / order.price * D("10000")
+                        )
                 continue
+            if observed:
+                self.execution_diagnostics["price_reached"] += 1
+                self.price_contact_volume_base += external_volume
             eligible_volume = external_volume
             if self.queue_model:
                 if order.queue_ahead_base is None:
                     self.queue_blocked_events += 1
+                    if observed:
+                        self.execution_diagnostics["queue_unknown"] += 1
                     continue
                 consumed = min(order.queue_ahead_base, eligible_volume)
                 order.queue_ahead_base -= consumed
@@ -195,22 +222,30 @@ class PaperBroker:
                 eligible_volume -= consumed
                 if eligible_volume <= 0:
                     self.queue_blocked_events += 1
+                    if observed:
+                        self.execution_diagnostics["queue_not_consumed"] += 1
                     continue
             fill_quantity = floor_step(
                 min(order.remaining, eligible_volume * c.max_fill_participation),
                 c.amount_step,
             )
             if fill_quantity <= 0:
+                if observed:
+                    self.execution_diagnostics["below_quantity_step"] += 1
                 continue
             fee = fill_quantity * order.price * c.maker_fee_bps / D("10000")
             if resting_side is Side.BUY:
                 cost = fill_quantity * order.price + fee
                 if cost > self.quote_balance or self.base_balance + fill_quantity > c.max_base:
+                    if observed:
+                        self.execution_diagnostics["balance_or_inventory_guard"] += 1
                     continue
                 self.quote_balance -= cost
                 self.base_balance += fill_quantity
             else:
                 if fill_quantity > self.base_balance:
+                    if observed:
+                        self.execution_diagnostics["balance_or_inventory_guard"] += 1
                     continue
                 self.base_balance -= fill_quantity
                 self.quote_balance += fill_quantity * order.price - fee
@@ -221,6 +256,8 @@ class PaperBroker:
             )
             self.fills.append(fill)
             new_fills.append(fill)
+            if observed:
+                self.execution_diagnostics["paper_fill_events"] += 1
             if order.remaining == 0:
                 del self.orders[order.order_id]
         return new_fills

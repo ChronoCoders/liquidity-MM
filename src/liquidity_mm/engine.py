@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter, deque
 from datetime import datetime, timedelta
 from decimal import Decimal
+from statistics import median
 from typing import Any
 
 from .broker import PaperBroker
@@ -39,6 +40,8 @@ class MakerEngine:
         self.last_public_24h_base_volume: Decimal | None = None
         self.skipped_quotes = 0
         self.cancel_reasons: Counter[str] = Counter()
+        self.reprice_order_lifetimes_seconds: list[float] = []
+        self.order_mid_distances_bps: list[Decimal] = []
         self._consecutive_errors = 0
         self._recent_trade_ids: set[str] = set()
         self._recent_trade_queue: deque[str] = deque()
@@ -96,6 +99,8 @@ class MakerEngine:
                 return
             self.broker.cancel(current.order_id)
             cancel_reason = "inventory_limit" if forced_reduce else "reprice"
+            if cancel_reason == "reprice":
+                self.reprice_order_lifetimes_seconds.append(age)
             self.cancel_reasons[cancel_reason] += 1
             self._event(tick.timestamp, "cancel", order_id=current.order_id,
                         reason=cancel_reason, age_seconds=age, price_change_bps=diff_bps)
@@ -108,6 +113,7 @@ class MakerEngine:
             self.action_times.pop()
             self.skipped_quotes += 1
             return
+        self.order_mid_distances_bps.append(abs(order.price / tick.mid - 1) * D("10000"))
         self._event(
             tick.timestamp, "place", order_id=order.order_id, side=order.side,
             price=order.price, quantity=order.quantity, post_only=True,
@@ -290,6 +296,22 @@ class MakerEngine:
                 volume.external_quote_estimate if volume.coverage == "complete" else None
             ),
             "cancel_reason_counts": dict(self.cancel_reasons),
+            "execution_diagnostics": dict(self.broker.execution_diagnostics),
+            "verified_public_trade_price_contact_volume_base": (
+                self.broker.price_contact_volume_base
+            ),
+            "price_miss_distance_bps_median": (
+                median(self.broker.price_miss_distances_bps)
+                if self.broker.price_miss_distances_bps else None
+            ),
+            "quote_mid_distance_bps_median": (
+                median(self.order_mid_distances_bps) if self.order_mid_distances_bps else None
+            ),
+            "reprice_lifetime_median_seconds": (
+                median(self.reprice_order_lifetimes_seconds)
+                if self.reprice_order_lifetimes_seconds else None
+            ),
+            "reprice_lifetime_samples": len(self.reprice_order_lifetimes_seconds),
             "queue_model_enabled": self.queue_model,
             "queue_model_description": (
                 "Visible same/better price depth ahead at placement; public executions "

@@ -14,6 +14,7 @@ import time
 
 from .config import Config
 from .backtest import run_backtest
+from .sweep import run_parameter_sweep
 from .engine import MakerEngine
 from .dashboard import serve_dashboard, state_for_tick, write_state
 from .feed import CcxtPublicFeed, replay_file, synthetic_feed
@@ -75,6 +76,12 @@ def parser() -> argparse.ArgumentParser:
                           help="Optional comma-separated maker fee scenarios (baseline always included)")
     backtest.add_argument("--adverse-cost-grid-bps", default="0,1,5,10",
                           help="Ex-post hypothetical additional adverse cost (bps), not measured slippage")
+    sweep = command.add_parser("sweep", help="In-sample paper strategy comparison on public trades/depth")
+    sweep.add_argument("--file", required=True, help="Recorded market_ticks.jsonl or depth-aware test JSONL")
+    sweep.add_argument("--out", default="runs/sweep", help="New/empty output directory")
+    sweep.add_argument("--half-spread-grid-bps", default="3,6,12,18")
+    sweep.add_argument("--refresh-grid-bps", default="1,5")
+    sweep.add_argument("--lifetime-grid-seconds", default="2,15,30")
     watch = command.add_parser("watch", help="Public CCXT order-book, paper-only quotes")
     watch.add_argument("--venue", default="kraken")
     watch.add_argument("--ticks", type=int, default=20)
@@ -112,6 +119,23 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, KeyboardInterrupt) as exc:
             print(f"Dashboard stopped: {exc}", file=sys.stderr)
             return 2 if not isinstance(exc, KeyboardInterrupt) else 130
+    if args.command == "sweep":
+        try:
+            config = Config.from_file(args.config) if args.config else Config()
+            result = run_parameter_sweep(
+                config, filename=args.file, out=args.out,
+                spread_grid=args.half_spread_grid_bps,
+                refresh_grid=args.refresh_grid_bps,
+                lifetime_grid=args.lifetime_grid_seconds,
+            )
+            print(json.dumps({
+                "mode": result["mode"], "scenario_count": result["scenario_count"],
+                "baseline": result["baseline"], "out": str(Path(args.out).resolve()),
+            }, indent=2, sort_keys=True))
+            return 0
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
     if args.command == "backtest":
         try:
             config = Config.from_file(args.config) if args.config else Config()
