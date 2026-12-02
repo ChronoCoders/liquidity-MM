@@ -18,14 +18,15 @@ from .performance import PerformanceRecorder
 
 class MakerEngine:
     def __init__(self, config: Config, *, require_verified_flow: bool = False,
-                 queue_model: bool = False) -> None:
+                 queue_model: bool = False, trace_queue: bool = False) -> None:
         self.config = config
         self.require_verified_flow = require_verified_flow
         if queue_model and not require_verified_flow:
             raise ValueError("Queue model requires verified public executions")
         self.queue_model = queue_model
         self.last_trade_feed_status = "unspecified"
-        self.broker = PaperBroker(config, queue_model=queue_model)
+        self.broker = PaperBroker(config, queue_model=queue_model,
+                                  trace_queue=trace_queue)
         self.strategy = InventoryMaker(config)
         self.volume = VolumeTracker()
         self.performance = PerformanceRecorder(config)
@@ -62,7 +63,7 @@ class MakerEngine:
         if self.halt_reason is not None:
             return
         self.halt_reason = reason
-        cancelled = self.broker.cancel_all()  # Kill-switch cancellations bypass rate limits.
+        cancelled = self.broker.cancel_all(when=now, reason=f"halt:{reason}")  # Bypass action budget.
         self.cancel_reasons[f"halt:{reason}"] += cancelled
         self._event(now, "halt", reason=reason, cancelled=cancelled)
 
@@ -97,8 +98,8 @@ class MakerEngine:
             if not self._record_action(tick.timestamp):
                 self.skipped_quotes += 1
                 return
-            self.broker.cancel(current.order_id)
             cancel_reason = "inventory_limit" if forced_reduce else "reprice"
+            self.broker.cancel(current.order_id, when=tick.timestamp, reason=cancel_reason)
             if cancel_reason == "reprice":
                 self.reprice_order_lifetimes_seconds.append(age)
             self.cancel_reasons[cancel_reason] += 1
@@ -164,7 +165,7 @@ class MakerEngine:
             return
         if self.queue_model and (tick.external_trades is None or
                                  tick.trade_feed_status != "complete"):
-            count = self.broker.cancel_all()
+            count = self.broker.cancel_all(when=tick.timestamp, reason="trade_flow_not_verified")
             self.cancel_reasons["trade_flow_not_verified"] += count
             self._event(tick.timestamp, "pause", reason="trade_flow_not_verified",
                         cancelled=count, status=tick.trade_feed_status)
@@ -173,7 +174,7 @@ class MakerEngine:
             self.performance.observe(tick, self.broker)
             return
         if self.queue_model and (tick.book_bids is None or tick.book_asks is None):
-            count = self.broker.cancel_all()
+            count = self.broker.cancel_all(when=tick.timestamp, reason="book_depth_unavailable")
             self.cancel_reasons["book_depth_unavailable"] += count
             self._event(tick.timestamp, "pause", reason="book_depth_unavailable",
                         cancelled=count)
@@ -182,7 +183,7 @@ class MakerEngine:
             self.performance.observe(tick, self.broker)
             return
         if self.require_verified_flow and not tick.external_flow_available:
-            count = self.broker.cancel_all()
+            count = self.broker.cancel_all(when=tick.timestamp, reason="trade_flow_unavailable")
             self.cancel_reasons["trade_flow_unavailable"] += count
             self._event(tick.timestamp, "pause", reason="trade_flow_unavailable",
                         status=tick.trade_feed_status, cancelled=count)
@@ -195,7 +196,7 @@ class MakerEngine:
         for order_id in invalidated:
             self._event(tick.timestamp, "cancel", order_id=order_id, reason="crossing_book")
         if tick.spread_bps > self.config.max_market_spread_bps:
-            count = self.broker.cancel_all()
+            count = self.broker.cancel_all(when=tick.timestamp, reason="market_spread_too_wide")
             self.cancel_reasons["market_spread_too_wide"] += count
             self._event(tick.timestamp, "pause", reason="market_spread_too_wide", cancelled=count)
             self.previous_tick = tick
@@ -234,7 +235,7 @@ class MakerEngine:
         self.volume.mark_missing(now)
         self._event(now, "data_error", description=description, count=self._consecutive_errors)
         if self.require_verified_flow:
-            cancelled = self.broker.cancel_all()
+            cancelled = self.broker.cancel_all(when=now, reason="trade_feed_error")
             self.cancel_reasons["trade_feed_error"] += cancelled
             self._event(now, "pause", reason="trade_feed_error", cancelled=cancelled)
         if self._consecutive_errors >= self.config.max_consecutive_errors:
@@ -246,7 +247,7 @@ class MakerEngine:
     def close(self, now: datetime | None = None) -> None:
         if now is None:
             now = self.previous_tick.timestamp if self.previous_tick else datetime.now().astimezone()
-        count = self.broker.cancel_all()
+        count = self.broker.cancel_all(when=now, reason="shutdown")
         self.cancel_reasons["shutdown"] += count
         self._event(now, "shutdown", cancelled=count)
 

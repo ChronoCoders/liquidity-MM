@@ -112,8 +112,10 @@ def _check_captured_run(source: Path) -> bool:
     return True
 
 
-def _run_one(filename: Path, config: Config) -> tuple[MakerEngine, list[dict[str, str]], object]:
-    engine = MakerEngine(config, require_verified_flow=True, queue_model=True)
+def _run_one(filename: Path, config: Config, *,
+             trace_queue: bool = False) -> tuple[MakerEngine, list[dict[str, str]], object]:
+    engine = MakerEngine(config, require_verified_flow=True, queue_model=True,
+                         trace_queue=trace_queue)
     history: deque[dict[str, str]] = deque(maxlen=120)
     last_tick = None
     for index, tick in enumerate(replay_file(filename), start=1):

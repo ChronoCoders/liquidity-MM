@@ -15,6 +15,7 @@ import time
 from .config import Config
 from .backtest import run_backtest
 from .sweep import run_parameter_sweep
+from .queue_audit import run_queue_audit
 from .engine import MakerEngine
 from .dashboard import serve_dashboard, state_for_tick, write_state
 from .feed import CcxtPublicFeed, replay_file, synthetic_feed
@@ -82,6 +83,14 @@ def parser() -> argparse.ArgumentParser:
     sweep.add_argument("--half-spread-grid-bps", default="3,6,12,18")
     sweep.add_argument("--refresh-grid-bps", default="1,5")
     sweep.add_argument("--lifetime-grid-seconds", default="2,15,30")
+    queue_audit = command.add_parser(
+        "queue-audit", help="Per-order depth-ahead trace on verified public replay"
+    )
+    queue_audit.add_argument("--file", required=True, help="Depth and trade JSONL")
+    queue_audit.add_argument("--out", default="runs/queue-audit", help="New/empty output directory")
+    queue_audit.add_argument("--half-spread-bps", default=None)
+    queue_audit.add_argument("--refresh-bps", default=None)
+    queue_audit.add_argument("--min-lifetime-seconds", type=int, default=None)
     watch = command.add_parser("watch", help="Public CCXT order-book, paper-only quotes")
     watch.add_argument("--venue", default="kraken")
     watch.add_argument("--ticks", type=int, default=20)
@@ -119,6 +128,20 @@ def main(argv: list[str] | None = None) -> int:
         except (OSError, ValueError, KeyboardInterrupt) as exc:
             print(f"Dashboard stopped: {exc}", file=sys.stderr)
             return 2 if not isinstance(exc, KeyboardInterrupt) else 130
+    if args.command == "queue-audit":
+        try:
+            config = Config.from_file(args.config) if args.config else Config()
+            result = run_queue_audit(
+                config, filename=args.file, out=args.out,
+                half_spread_bps=args.half_spread_bps,
+                refresh_bps=args.refresh_bps,
+                minimum_lifetime_seconds=args.min_lifetime_seconds,
+            )
+            print(json.dumps(result, indent=2, sort_keys=True))
+            return 0
+        except (OSError, ValueError) as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 2
     if args.command == "sweep":
         try:
             config = Config.from_file(args.config) if args.config else Config()

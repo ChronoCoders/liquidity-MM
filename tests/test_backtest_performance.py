@@ -162,7 +162,7 @@ class AccountingTests(unittest.TestCase):
     def test_dashboard_includes_bounded_equity_curve(self):
         e = self.run_engine()
         s = state_for_tick(e, sample_ticks()[-1], [], source_label="REPLAY")
-        self.assertEqual(s["version"], "0.5.1")
+        self.assertEqual(s["version"], "0.5.2")
         self.assertEqual(len(s["equity_history"]), 4)
         self.assertIn("hold_equity_quote", s["equity_history"][0])
 
