@@ -7,6 +7,7 @@ from collections import Counter
 from decimal import Decimal
 
 from .config import Config
+from .book_aware import visible_queue_at
 from .model import D, Fill, MarketTick, Order, Quote, Side, floor_step
 
 
@@ -129,38 +130,13 @@ class PaperBroker:
         self._order_seq += 1
         queue_ahead: Decimal | None = None
         queue_status = "disabled"
+        better = same = None
         if self.queue_model:
-            levels = tick.book_bids if quote.side is Side.BUY else tick.book_asks
-            if levels is None:
-                queue_status = "missing_depth"
-            elif (quote.side is Side.BUY and quote.price < levels[-1].price) or (
-                quote.side is Side.SELL and quote.price > levels[-1].price
-            ):
-                queue_status = "outside_observed_depth"
-            else:
-                queue_ahead = sum((
-                    level.quantity for level in levels
-                    if (level.price >= quote.price if quote.side is Side.BUY
-                        else level.price <= quote.price)
-                ), D("0"))
-                # Snapshot shows aggregate displayed volume only. It does not
-                # reveal hidden orders or cancellations. Treat all visible
-                # same/better-priced volume as ahead; do not infer priority.
-                queue_status = "estimated_visible_ahead"
+            estimate = visible_queue_at(tick, quote.side, quote.price)
+            queue_ahead, queue_status = estimate.ahead, estimate.status
+            better, same = estimate.better, estimate.same
             if queue_ahead is None:
                 self.queue_unknown_placements += 1
-        if self.trace_queue:
-            better = same = None
-            if self.queue_model and queue_ahead is not None:
-                levels = tick.book_bids if quote.side is Side.BUY else tick.book_asks
-                assert levels is not None
-                better = sum((level.quantity for level in levels if (
-                    level.price > quote.price if quote.side is Side.BUY
-                    else level.price < quote.price
-                )), D("0"))
-                same = sum((level.quantity for level in levels
-                            if level.price == quote.price), D("0"))
-                assert better + same == queue_ahead
         order = Order(
             order_id=f"PAPER-{self._order_seq:08d}", side=quote.side,
             price=quote.price, quantity=amount, remaining=amount,

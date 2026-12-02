@@ -23,6 +23,8 @@ class MakerEngine:
         self.require_verified_flow = require_verified_flow
         if queue_model and not require_verified_flow:
             raise ValueError("Queue model requires verified public executions")
+        if config.book_aware_enabled and not queue_model:
+            raise ValueError("Book-aware pricing requires verified queue/depth mode")
         self.queue_model = queue_model
         self.last_trade_feed_status = "unspecified"
         self.broker = PaperBroker(config, queue_model=queue_model,
@@ -115,11 +117,19 @@ class MakerEngine:
             self.skipped_quotes += 1
             return
         self.order_mid_distances_bps.append(abs(order.price / tick.mid - 1) * D("10000"))
+        selection = self.strategy.last_book_choices.get(order.side)
         self._event(
             tick.timestamp, "place", order_id=order.order_id, side=order.side,
             price=order.price, quantity=order.quantity, post_only=True,
             simulated=True, queue_status=order.queue_status,
             queue_ahead_base=order.queue_ahead_base,
+            **({
+                "book_aware_baseline_price": selection.baseline_price,
+                "book_aware_estimated_ahead_base": selection.estimated_ahead_base,
+                "book_aware_candidates": selection.candidate_count,
+                "book_aware_edge_bps": selection.edge_bps,
+                "book_aware_queue_penalty_bps": selection.queue_penalty_bps,
+            } if selection is not None else {}),
         )
 
     def on_tick(self, tick: MarketTick) -> None:
@@ -223,7 +233,18 @@ class MakerEngine:
                 self.performance.observe(tick, self.broker)
                 return
         self.strategy.update_market(tick)
-        for quote in self.strategy.generate(tick, self.broker.base_balance):
+        quotes = self.strategy.generate(tick, self.broker.base_balance)
+        if self.config.book_aware_enabled:
+            safe_sides = {quote.side for quote in quotes}
+            for side in (Side.BUY, Side.SELL):
+                old = self.broker.get(side)
+                if old is not None and side not in safe_sides:
+                    self.broker.cancel(old.order_id, when=tick.timestamp,
+                                       reason="book_aware_no_safe_quote")
+                    self.cancel_reasons["book_aware_no_safe_quote"] += 1
+                    self._event(tick.timestamp, "cancel", order_id=old.order_id,
+                                reason="book_aware_no_safe_quote")
+        for quote in quotes:
             self._refresh(quote, tick)
         self.previous_tick = tick
         self.performance.observe(tick, self.broker)
@@ -258,6 +279,15 @@ class MakerEngine:
         return record_json({
             **self.performance.summary(),
             "mode": "PAPER_ONLY", "symbol": self.config.symbol,
+            "strategy_name": "inventory_book_aware_passive_mm" if self.config.book_aware_enabled
+                else "inventory_passive_mm",
+            "book_aware_pricing": {
+                "enabled": self.config.book_aware_enabled,
+                "decisions": self.strategy.book_aware_decisions,
+                "improved_quotes": self.strategy.book_aware_improvements,
+                "skipped_sides": self.strategy.book_aware_skipped_sides,
+                "model": "sampled_visible_queue_penalty_not_execution_priority",
+            },
             "ticks": self.processed_ticks, "halt_reason": self.halt_reason,
             "starting_equity_quote": self.start_equity,
             "ending_equity_quote": equity if self.previous_tick else None,

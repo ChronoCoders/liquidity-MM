@@ -5,6 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from .config import Config
+from .book_aware import BookAwarePricing, BookChoice
 from .model import D, MarketTick, Quote, Side, ceil_step, floor_step
 
 
@@ -13,6 +14,11 @@ class InventoryMaker:
         self.config = config
         self.previous_mid: Decimal | None = None
         self.volatility_bps = D("0")
+        self.book_pricing = BookAwarePricing(config)
+        self.last_book_choices: dict[Side, BookChoice] = {}
+        self.book_aware_decisions = 0
+        self.book_aware_improvements = 0
+        self.book_aware_skipped_sides = 0
 
     def update_market(self, tick: MarketTick) -> None:
         if self.previous_mid is not None:
@@ -28,6 +34,7 @@ class InventoryMaker:
         reservation = tick.mid * (
             1 - deviation_fraction * c.inventory_skew_bps / D("10000")
         )
+        self.last_book_choices = {}
         half_spread = max(
             c.half_spread_bps,
             c.maker_fee_bps + self.volatility_bps * c.volatility_spread_factor,
@@ -45,7 +52,25 @@ class InventoryMaker:
         # Post-only preflight: do not take the public opposite best price.
         if bid >= tick.best_ask or ask <= tick.best_bid:
             return ()
-        return (
+        baseline = (
             Quote(Side.BUY, bid, c.base_order_amount),
             Quote(Side.SELL, ask, c.base_order_amount),
         )
+        if not c.book_aware_enabled:
+            return baseline
+        result: list[Quote] = []
+        for quote in baseline:
+            self.book_aware_decisions += 1
+            choice = self.book_pricing.choose(tick, quote, reservation)
+            if choice is None:
+                self.book_aware_skipped_sides += 1
+                continue
+            self.last_book_choices[quote.side] = choice
+            if choice.selected_price != quote.price:
+                self.book_aware_improvements += 1
+            result.append(Quote(quote.side, choice.selected_price, quote.quantity))
+        if len(result) == 2 and result[0].price >= result[1].price:
+            self.book_aware_skipped_sides += 2
+            self.last_book_choices = {}
+            return ()
+        return tuple(result)

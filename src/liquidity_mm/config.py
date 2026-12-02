@@ -37,6 +37,11 @@ class Config:
     min_quote_lifetime_seconds: int = 2
     max_order_actions_per_minute: int = 40
     max_consecutive_errors: int = 3
+    book_aware_enabled: bool = False
+    book_min_edge_bps: Decimal = D("3")
+    book_max_improvement_bps: Decimal = D("4")
+    book_queue_penalty_bps_per_base: Decimal = D("4")
+    book_queue_penalty_cap_bps: Decimal = D("8")
 
     def __post_init__(self) -> None:
         if not self.symbol or "/" not in self.symbol:
@@ -49,7 +54,9 @@ class Config:
         nonnegative = (
             "initial_base", "initial_quote", "target_base", "half_spread_bps",
             "maker_fee_bps", "inventory_skew_bps", "volatility_spread_factor",
-            "quote_refresh_bps",
+            "quote_refresh_bps", "book_min_edge_bps",
+            "book_max_improvement_bps", "book_queue_penalty_bps_per_base",
+            "book_queue_penalty_cap_bps",
         )
         for name in positive + nonnegative:
             number = getattr(self, name)
@@ -58,6 +65,18 @@ class Config:
             is_invalid = number <= 0 if name in positive else number < 0
             if is_invalid:
                 raise ValueError(f"{name} outside allowed range")
+        if type(self.book_aware_enabled) is not bool:
+            raise ValueError("book_aware_enabled must be boolean")
+        if self.book_aware_enabled and self.book_queue_penalty_cap_bps == 0:
+            raise ValueError("Book-aware mode requires a positive queue penalty cap")
+        for name, maximum in (
+            ("book_min_edge_bps", D("1000")),
+            ("book_max_improvement_bps", D("100")),
+            ("book_queue_penalty_bps_per_base", D("1000")),
+            ("book_queue_penalty_cap_bps", D("1000")),
+        ):
+            if getattr(self, name) > maximum:
+                raise ValueError(f"{name} exceeds the supported safety bound")
         if self.initial_base_cost_per_unit is not None and (
             not isinstance(self.initial_base_cost_per_unit, Decimal) or
             not self.initial_base_cost_per_unit.is_finite() or
@@ -90,6 +109,10 @@ class Config:
             default = getattr(defaults, key)
             if key == "initial_base_cost_per_unit":
                 converted[key] = dec(raw) if raw is not None else None
+            elif isinstance(default, bool):
+                if type(raw) is not bool:
+                    raise ValueError(f"{key} must be a boolean")
+                converted[key] = raw
             elif isinstance(default, Decimal):
                 converted[key] = dec(raw)
             elif isinstance(default, int):
