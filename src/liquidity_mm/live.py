@@ -28,6 +28,16 @@ class LiveSafetyError(RuntimeError):
     """A live-mode invariant cannot be independently verified."""
 
 
+def _checked_call(stage: str, operation: Any, *args: Any, **kwargs: Any) -> Any:
+    """Preserve the failure stage without printing URL, credentials or response data."""
+    try:
+        return operation(*args, **kwargs)
+    except LiveSafetyError:
+        raise
+    except Exception as exc:
+        raise LiveSafetyError(f"{stage}: {type(exc).__name__}") from exc
+
+
 class LiveVenue(Protocol):
     """Minimal, injectable exchange interface for controlled live execution."""
 
@@ -61,7 +71,14 @@ class KrakenSpotVenue:
             "apiKey": key, "secret": secret, "enableRateLimit": True,
             "timeout": 10000, "options": {"defaultType": "spot"},
         })
-        self.exchange.load_markets()
+        try:
+            _checked_call("public_market_catalog", self.exchange.load_markets)
+        except Exception:
+            try:
+                self.exchange.close()
+            except Exception:
+                pass
+            raise
 
     def market_info(self, symbol: str) -> dict[str, Any]:
         return self.exchange.market(symbol)
@@ -622,20 +639,55 @@ def run_live(config: Config, limits: LiveLimits, out: Path, *, venue: LiveVenue 
         lock.close()
 
 
+def public_check(config: Config, *, exchange: Any | None = None) -> dict[str, Any]:
+    """Check Kraken public market and book endpoints without any credentials or writes."""
+    owned = exchange is None
+    if owned:
+        try:
+            import ccxt  # type: ignore[import-not-found]
+        except ImportError as exc:
+            raise LiveSafetyError("Install the optional marketdata dependency (ccxt)") from exc
+        exchange = ccxt.kraken({
+            "enableRateLimit": True,
+            "timeout": 10000,
+            "options": {"defaultType": "spot"},
+        })
+    try:
+        _checked_call("public_market_catalog", exchange.load_markets)
+        market = _checked_call("public_market_metadata", exchange.market, config.symbol)
+        if market.get("spot") is not True or market.get("active") is not True:
+            raise LiveSafetyError("Public market is not active spot")
+        book = _checked_call("public_order_book", exchange.fetch_order_book,
+                             config.symbol, limit=5)
+        if not isinstance(book, dict) or not book.get("bids") or not book.get("asks"):
+            raise LiveSafetyError("Public order book is unavailable")
+        bid, ask = dec(str(book["bids"][0][0])), dec(str(book["asks"][0][0]))
+        if bid <= 0 or ask <= bid:
+            raise LiveSafetyError("Invalid public bid/ask")
+        return {"mode": "PUBLIC_ONLY_CHECK", "symbol": config.symbol,
+                "market_catalog": "ok", "order_book": "ok",
+                "best_bid": str(bid), "best_ask": str(ask),
+                "uses_api_credentials": False, "can_submit_real_orders": False}
+    finally:
+        if owned:
+            exchange.close()
+
+
 def live_check(config: Config, *, venue: LiveVenue | None = None) -> dict[str, Any]:
     """Authenticated read-only account/spot preflight: no order or timer writes."""
     exchange = venue if venue is not None else KrakenSpotVenue()
     try:
-        market = exchange.market_info(config.symbol)
+        market = _checked_call("market_metadata", exchange.market_info, config.symbol)
         if market.get("spot") is not True or market.get("active") is not True:
             raise LiveSafetyError("Not an active spot market")
-        if exchange.open_orders():
+        if _checked_call("private_open_orders", exchange.open_orders):
             raise LiveSafetyError("Dedicated account must start with no open orders")
         base_code, quote_code = config.symbol.split("/", 1)
-        raw = exchange.balance()
+        raw = _checked_call("private_balances", exchange.balance)
         base, _ = _balances(raw, base_code)
         quote, _ = _balances(raw, quote_code)
-        fee_fraction = exchange.maker_fee_fraction(config.symbol)
+        fee_fraction = _checked_call("private_maker_fee", exchange.maker_fee_fraction,
+                                     config.symbol)
         if not D("0") <= fee_fraction <= D("0.05"):
             raise LiveSafetyError("Invalid exchange-specific maker fee")
         return {"mode": "READ_ONLY_LIVE_CHECK", "symbol": config.symbol,

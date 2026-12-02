@@ -117,6 +117,7 @@ def parser() -> argparse.ArgumentParser:
                        choices=(5, 10, 25, 100, 500),
                        help="Public order book levels per side (default: 100)")
     watch.add_argument("--out", default="runs/watch")
+    command.add_parser("public-check", help="Credential-free Kraken public API diagnostics")
     live_check = command.add_parser("live-check", help="Read-only Kraken private account preflight")
     live = command.add_parser("live", help="Explicitly armed real Kraken Spot maker orders")
     live.add_argument("--arm-live", required=True,
@@ -137,14 +138,18 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
-    if args.command == "live-check":
+    if args.command in ("public-check", "live-check"):
         try:
-            from .live import live_check
+            from .live import LiveSafetyError, live_check, public_check
             config = Config.from_file(args.config) if args.config else Config()
-            print(json.dumps(live_check(config), indent=2, sort_keys=True))
+            result = (public_check(config) if args.command == "public-check"
+                      else live_check(config))
+            print(json.dumps(result, indent=2, sort_keys=True))
             return 0
         except Exception as exc:
-            print(f"ERROR: LIVE CHECK FAILED ({type(exc).__name__})", file=sys.stderr)
+            stage = str(exc) if isinstance(exc, LiveSafetyError) else type(exc).__name__
+            label = "PUBLIC CHECK" if args.command == "public-check" else "LIVE CHECK"
+            print(f"ERROR: {label} FAILED ({stage})", file=sys.stderr)
             return 2
     if args.command == "live":
         try:

@@ -107,6 +107,89 @@ class FakeClock:
         self.now += seconds
 
 
+class ConnectionDiagnosticsTests(unittest.TestCase):
+    def test_public_check_only_uses_public_endpoints(self):
+        from liquidity_mm.live import public_check
+
+        class PublicStub:
+            def __init__(self):
+                self.calls = []
+            def load_markets(self):
+                self.calls.append("load_markets")
+            def market(self, symbol):
+                self.calls.append("market")
+                return {"spot": True, "active": True}
+            def fetch_order_book(self, symbol, limit=5):
+                self.calls.append("fetch_order_book")
+                return {"bids": [["60000", "1"]], "asks": [["60001", "1"]]}
+            def __getattr__(self, name):
+                if name.startswith("private") or name.startswith("fetch_balance"):
+                    raise AssertionError("Authenticated endpoint should not be used")
+                raise AttributeError(name)
+
+        stub = PublicStub()
+        result = public_check(Config(), exchange=stub)
+        self.assertEqual(result["mode"], "PUBLIC_ONLY_CHECK")
+        self.assertEqual(result["can_submit_real_orders"], False)
+        self.assertEqual(stub.calls, ["load_markets", "market", "fetch_order_book"])
+
+    def test_public_check_market_timeout_identifies_stage(self):
+        from liquidity_mm.live import public_check
+
+        class TimeoutStub:
+            def load_markets(self):
+                raise TimeoutError("sensitive endpoint details must not be displayed")
+
+        with self.assertRaisesRegex(LiveSafetyError, "public_market_catalog: TimeoutError") as error:
+            public_check(Config(), exchange=TimeoutStub())
+        self.assertNotIn("sensitive endpoint", str(error.exception))
+
+    def test_public_check_book_timeout_identifies_stage(self):
+        from liquidity_mm.live import public_check
+
+        class TimeoutStub:
+            def load_markets(self):
+                return None
+            def market(self, symbol):
+                return {"spot": True, "active": True}
+            def fetch_order_book(self, symbol, limit=5):
+                raise TimeoutError("secret example")
+
+        with self.assertRaisesRegex(LiveSafetyError, "public_order_book: TimeoutError"):
+            public_check(Config(), exchange=TimeoutStub())
+
+    def test_live_check_private_orders_timeout_identifies_stage(self):
+        class PrivateTimeout(FakeVenue):
+            def open_orders(self):
+                raise TimeoutError("auth detail")
+
+        venue = PrivateTimeout()
+        with self.assertRaisesRegex(LiveSafetyError, "private_open_orders: TimeoutError"):
+            live_check(Config(), venue=venue)
+        self.assertTrue(venue.closed)
+
+    def test_live_adapter_public_market_first_and_no_private_call(self):
+        from unittest.mock import MagicMock
+        import sys
+        import types
+
+        fake = MagicMock()
+        fake.load_markets.side_effect = TimeoutError("sensitive URL")
+        fake.close.return_value = None
+        module = types.SimpleNamespace(kraken=lambda options: fake)
+        with patch.dict(sys.modules, {"ccxt": module}), patch.dict(
+            os.environ, {"KRAKEN_API_KEY": "test-key", "KRAKEN_API_SECRET": "test-secret"}
+        ):
+            with self.assertRaisesRegex(LiveSafetyError,
+                                        "public_market_catalog: TimeoutError") as error:
+                KrakenSpotVenue()
+        self.assertNotIn("sensitive URL", str(error.exception))
+        fake.load_markets.assert_called_once()
+        fake.fetch_balance.assert_not_called()
+        fake.fetch_open_orders.assert_not_called()
+        fake.close.assert_called_once()
+
+
 class LiveTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()

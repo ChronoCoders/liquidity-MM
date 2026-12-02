@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "liquidity-mm"
-version = "0.6.0"
+version = "0.6.1"
 description = "Risk-controlled, market making with opt-in Kraken Spot execution and paper research"
 readme = "README.md"
 requires-python = ">=3.11"
