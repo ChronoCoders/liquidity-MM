@@ -115,6 +115,40 @@ class ExecutionDiagnosticsTests(unittest.TestCase):
         self.assertEqual(e.report()["paper_fills_count"], 0)
 
 
+    def test_small_price_contact_has_minimum_step_reason(self):
+        # Keep price contact true and queue depleted; participation rounds to zero.
+        from liquidity_mm.broker import PaperBroker
+        from liquidity_mm.model import Quote
+        config = replace(paper_config(), amount_step=D("0.001"),
+                         max_fill_participation=D("0.1"))
+        broker = PaperBroker(config, queue_model=True)
+        original = observed(0)
+        quote = Quote(Side.BUY, D("98"), D("0.01"))
+        order = broker.place(quote, original)
+        self.assertIsNotNone(order)
+        order.queue_ahead_base = D("0")
+        trade = ExternalTrade("small", START + timedelta(seconds=4),
+                              Side.SELL, D("98"), D("0.0009"))
+        tick = replace(observed(1), external_trades=(trade,),
+                       external_buy_base=D("0"),
+                       external_sell_base=trade.quantity,
+                       external_sell_low=trade.price)
+        self.assertEqual(broker.process_external_flow(tick), [])
+        self.assertEqual(broker.execution_diagnostics["price_reached"], 1)
+        self.assertEqual(broker.execution_diagnostics["below_quantity_step"], 1)
+        self.assertEqual(broker.execution_diagnostics.get("paper_fill_events", 0), 0)
+
+    def test_price_contact_gate_sum_is_exhaustive(self):
+        engine = MakerEngine(paper_config(), require_verified_flow=True, queue_model=True)
+        for tick in test_ticks():
+            engine.on_tick(tick)
+        diag = engine.report()["execution_diagnostics"]
+        terminal = sum(diag.get(key, 0) for key in (
+            "queue_unknown", "queue_not_consumed", "below_quantity_step",
+            "balance_or_inventory_guard", "paper_fill_events"))
+        self.assertEqual(diag["price_reached"], terminal)
+
+
 class SweepTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -137,16 +171,51 @@ class SweepTests(unittest.TestCase):
         baseline = results["baseline"]
         self.assertEqual(baseline["trade_price_contacts"], 2)
         self.assertEqual(baseline["paper_fills"], 2)
+        self.assertEqual(baseline["paper_fill_trade_events"], 2)
+        self.assertTrue(baseline["price_contact_gate_accounted"])
+        self.assertEqual(baseline["below_quantity_step"], 0)
+        self.assertEqual(baseline["balance_or_inventory_guard"], 0)
+        self.assertEqual(results["scenarios_with_paper_fill"], 1)
         self.assertEqual(D(baseline["pnl_reconciliation_error_quote"]), 0)
         wide = next(row for row in results["scenarios"] if row["half_spread_bps"] == "500")
         self.assertEqual(wide["trade_price_contacts"], 0)
         self.assertEqual(wide["trades_not_reaching_quote"], 2)
         self.assertEqual(wide["paper_fills"], 0)
+        self.assertTrue(wide["price_contact_gate_accounted"])
         self.assertGreater(D(wide["price_miss_distance_bps_median"]), D("0"))
         self.assertTrue((self.output / "sweep.json").is_file())
         with (self.output / "sweep.csv").open(newline="") as handle:
-            self.assertEqual(len(list(csv.DictReader(handle))), 2)
+            rows = list(csv.DictReader(handle))
+            self.assertEqual(len(rows), 2)
+            self.assertIn("below_quantity_step", rows[0])
+            self.assertIn("queue_consumed_base", rows[0])
         self.assertEqual(self.source.read_bytes().count(b"\n"), 4)
+
+    def test_sweep_exports_substep_contact_blocker(self):
+        initial = observed(0)
+        later = observed(1, taker=Side.SELL, trade_price="99")
+        small_trade = replace(later.external_trades[0], quantity=D("0.00009"))
+        later = replace(later, external_trades=(small_trade,),
+                        external_sell_base=small_trade.quantity)
+        self.source.write_text("".join(
+            json.dumps(record_json(asdict(t))) + "\n" for t in (initial, later)
+        ), encoding="utf-8")
+        config = replace(paper_config(), amount_step=D("0.00001"),
+                         max_fill_participation=D("0.1"))
+        result = run_parameter_sweep(
+            config, filename=self.source, out=self.output,
+            spread_grid="12", refresh_grid="10000", lifetime_grid="0",
+        )
+        baseline = result["baseline"]
+        self.assertEqual(result["scenarios_with_below_step_contacts"], 1)
+        self.assertEqual(baseline["trade_price_contacts"], 1)
+        self.assertEqual(baseline["below_quantity_step"], 1)
+        self.assertEqual(baseline["queue_not_consumed"], 0)
+        self.assertEqual(baseline["paper_fills"], 0)
+        self.assertTrue(baseline["price_contact_gate_accounted"])
+        with (self.output / "sweep.csv").open(newline="") as f:
+            row = next(csv.DictReader(f))
+        self.assertEqual(row["below_quantity_step"], "1")
 
     def test_baseline_is_added_to_grid_and_deterministic(self):
         c = paper_config()

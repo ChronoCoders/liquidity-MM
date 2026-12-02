@@ -92,6 +92,16 @@ def run_parameter_sweep(
                 engine, _, _ = _run_one(source, scenario)
                 report = engine.report()
                 diag = report["execution_diagnostics"]
+                # Account for every price-contact event at the exact decision gate.
+                # This identifies why observed contact did not become a paper fill.
+                terminal_gates = (
+                    "queue_unknown", "queue_not_consumed", "below_quantity_step",
+                    "balance_or_inventory_guard", "paper_fill_events",
+                )
+                contact_outcomes = sum(diag.get(key, 0) for key in terminal_gates)
+                contacts = diag.get("price_reached", 0)
+                if contacts != contact_outcomes:
+                    raise ValueError("Paper price-contact gate accounting is inconsistent")
                 row = record_json({
                     "half_spread_bps": half_spread,
                     "quote_refresh_bps": refresh,
@@ -109,6 +119,12 @@ def run_parameter_sweep(
                     "trades_before_quote": diag.get("not_after_quote_creation", 0),
                     "queue_not_consumed": diag.get("queue_not_consumed", 0),
                     "queue_unknown": diag.get("queue_unknown", 0),
+                    "below_quantity_step": diag.get("below_quantity_step", 0),
+                    "balance_or_inventory_guard": diag.get("balance_or_inventory_guard", 0),
+                    "paper_fill_trade_events": diag.get("paper_fill_events", 0),
+                    "price_contact_gate_accounted": contacts == contact_outcomes,
+                    "price_contact_volume_base": report["verified_public_trade_price_contact_volume_base"],
+                    "queue_consumed_base": report["queue_consumed_base"],
                     "paper_fills": report["paper_fills_count"],
                     "paper_turnover_quote": report["paper_turnover_quote"],
                     "paper_fees_quote": report["fee_paid_quote"],
@@ -135,9 +151,14 @@ def run_parameter_sweep(
         "source_file_name": source.name,
         "captured_audit_checked": audit_checked,
         "scenario_count": scenario_count,
+        "scenarios_with_price_contact": sum(int(r["trade_price_contacts"]) > 0 for r in result_rows),
+        "scenarios_with_paper_fill": sum(int(r["paper_fills"]) > 0 for r in result_rows),
+        "scenarios_with_below_step_contacts": sum(int(r["below_quantity_step"]) > 0 for r in result_rows),
         "baseline": baseline_rows[0],
         "scenarios": result_rows,
         "limitations": (
+            "Contacts are counted before queue and minimum tradable quantity checks; "
+            "each contact is classified into one terminal outcome. "
             "Historical sensitivity only, not a live market-making profitability estimate. "
             "Order queue rank, hidden volume, latency, market impact and exchange fills "
             "are unknown. REST observations are not an atomic replay of order events; "

@@ -35,7 +35,7 @@ def state_for_tick(engine: MakerEngine, tick: MarketTick | None,
             "trade_feed_status": tick.trade_feed_status,
         })
     return record_json({
-        "version": "0.5.0",
+        "version": "0.5.1",
         "mode": "PAPER_ONLY",
         "market_source": source_label,
         "snapshot_generated_at": datetime.now(timezone.utc),
