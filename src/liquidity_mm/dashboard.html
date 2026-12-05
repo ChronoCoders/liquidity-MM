@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Liquidity MM · Paper Monitor</title>
+<style>
+:root{
+  color-scheme:dark;
+  --bg:#0a0d12;--panel:#10141b;--panel-2:#0c1016;--line:#1c232e;--line-2:#262f3d;
+  --text:#e7ebf2;--muted:#8691a3;--faint:#5b6577;
+  --bid:#2fd08a;--bid-bg:rgba(47,208,138,.13);--ask:#f2557a;--ask-bg:rgba(242,85,122,.13);
+  --paper:#8fb3ff;--paper-bg:rgba(143,179,255,.14);--warn:#f1b65c;--warn-bg:rgba(241,182,92,.12);
+  --sans:Inter,ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif;
+  --mono:ui-monospace,"SF Mono","JetBrains Mono","Cascadia Mono",Menlo,Consolas,monospace;
+}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font:13px/1.45 var(--sans)}
+.num{font-family:var(--mono);font-variant-numeric:tabular-nums;letter-spacing:-.2px}
+.bid{color:var(--bid)}.ask{color:var(--ask)}.paper{color:var(--paper)}.warn{color:var(--warn)}.muted{color:var(--muted)}
+
+header{position:sticky;top:0;z-index:5;display:flex;align-items:center;gap:14px;padding:12px 22px;
+  background:rgba(10,13,18,.9);backdrop-filter:blur(8px);border-bottom:1px solid var(--line)}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:15px;letter-spacing:-.2px}
+.brand svg{display:block}
+.brand .ver{font:500 11px var(--mono);color:var(--faint)}
+.head-right{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:5px 10px;border:1px solid var(--line-2);border-radius:999px;color:var(--muted);font-size:12px;white-space:nowrap}
+.pill b{color:var(--text);font-weight:600}
+.dot{width:7px;height:7px;border-radius:50%;background:var(--faint)}
+.dot.ok{background:var(--bid);box-shadow:0 0 0 3px rgba(47,208,138,.18)}
+.dot.stale{background:var(--warn);box-shadow:0 0 0 3px rgba(241,182,92,.18)}
+.dot.off{background:var(--ask)}
+.pill.paper-only{border-color:#3a4a73;background:var(--paper-bg);color:var(--paper);font-weight:700;letter-spacing:.6px;font-size:11px}
+
+main{max-width:1680px;margin:0 auto;padding:18px 22px 8px;display:grid;gap:14px;grid-template-columns:repeat(12,minmax(0,1fr))}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;min-width:0;overflow:hidden}
+.card>h2{margin:0;padding:13px 16px;font-size:12px;font-weight:600;letter-spacing:.3px;text-transform:uppercase;color:var(--muted);
+  display:flex;align-items:center;justify-content:space-between;gap:10px;border-bottom:1px solid var(--line)}
+.card>h2 .sub{text-transform:none;letter-spacing:0;font-weight:400;color:var(--faint);font-size:11px}
+
+/* Summary strip */
+#summary{grid-column:1/-1;display:grid;grid-template-columns:1.5fr repeat(6,minmax(0,1fr));}
+.stat{padding:14px 18px;border-left:1px solid var(--line);min-width:0}
+.stat:first-child{border-left:0}
+.stat .k{font-size:11px;color:var(--muted);white-space:nowrap}
+.stat .v{font:600 17px var(--mono);margin-top:4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat .s{font-size:11px;color:var(--faint);margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.stat.mid .v{font-size:26px;font-weight:650;letter-spacing:-.6px}
+
+#book{grid-column:span 3}#chart{grid-column:span 6;display:flex;flex-direction:column}#side{grid-column:span 3;display:grid;gap:14px;align-content:start}
+#activity{grid-column:span 7}#events-card{grid-column:span 5}
+#performance{grid-column:1/-1}#notes{grid-column:1/-1}
+
+/* Order book */
+.book-cols,.book-row{display:grid;grid-template-columns:1fr 1fr 1fr;padding:0 14px;text-align:right}
+.book-cols{padding-top:10px;padding-bottom:6px;font-size:11px;color:var(--faint)}
+.book-cols span:first-child,.book-row span:first-child{text-align:left}
+.book-row{position:relative;height:22px;align-items:center;font:12px var(--mono);font-variant-numeric:tabular-nums}
+.book-row span{position:relative;z-index:1}
+.book-row .depth{position:absolute;right:0;top:1px;bottom:1px;z-index:0}
+.book-row.a .depth{background:var(--ask-bg)}.book-row.b .depth{background:var(--bid-bg)}
+.book-row.mine{outline:1px dashed var(--paper);outline-offset:-1px}
+.book-row.mine span:first-child::after{content:" PAPER";font:700 9px var(--sans);letter-spacing:.5px;color:var(--paper)}
+.spread-row{display:flex;justify-content:space-between;align-items:baseline;padding:9px 14px;margin:4px 0;border-block:1px solid var(--line);background:var(--panel-2)}
+.spread-row .m{font:650 18px var(--mono)}
+.book-foot{padding:10px 14px;border-top:1px solid var(--line);font-size:11px;color:var(--muted);display:grid;gap:4px}
+.empty{padding:18px 14px;color:var(--faint);font-size:12px}
+
+/* Charts */
+.chart-wrap{position:relative;flex:1;min-height:320px;padding:6px 0 0}
+.chart-wrap svg,.eq-wrap svg{width:100%;height:100%;display:block}
+.chart-head{display:flex;justify-content:space-between;align-items:baseline;padding:12px 16px 0}
+.chart-head .t{font:600 15px var(--sans)}
+.legend{display:flex;gap:14px;font-size:11px;color:var(--muted)}
+.legend i{display:inline-block;width:14px;height:0;border-top:2px solid;vertical-align:middle;margin-right:6px}
+svg text{font:10.5px var(--mono);fill:var(--faint)}
+.gridline{stroke:var(--line);stroke-width:1}
+
+/* Key value list */
+.kv{display:grid}
+.kv div{display:flex;justify-content:space-between;gap:12px;padding:9px 16px;border-top:1px solid var(--line)}
+.kv div:first-child{border-top:0}
+.kv span:first-child{color:var(--muted)}
+.kv b{font:600 12.5px var(--mono);text-align:right}
+.badge{display:inline-block;padding:2px 8px;border-radius:6px;font:600 11px var(--sans);letter-spacing:.2px}
+.badge.ok{background:var(--bid-bg);color:var(--bid)}.badge.warn{background:var(--warn-bg);color:var(--warn)}
+.badge.bad{background:var(--ask-bg);color:var(--ask)}.badge.info{background:var(--paper-bg);color:var(--paper)}
+
+/* Trade tape */
+.tape{max-height:286px;overflow-y:auto}
+.tape-row,.tape-cols{display:grid;grid-template-columns:1fr 1.1fr 1fr;padding:0 16px;text-align:right}
+.tape-row span:first-child,.tape-cols span:first-child{text-align:left}
+.tape-cols{font-size:11px;color:var(--faint);padding-top:9px;padding-bottom:5px}
+.tape-row{height:22px;align-items:center;font:12px var(--mono);font-variant-numeric:tabular-nums}
+.tape-row .tm{color:var(--faint)}
+.tape-row.new{animation:flash 1.2s ease-out}
+@keyframes flash{from{background:rgba(255,255,255,.07)}to{background:transparent}}
+
+/* Tiles and tables */
+.tiles{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));border-bottom:1px solid var(--line)}
+.tile{padding:12px 16px;border-left:1px solid var(--line)}
+.tile:first-child{border-left:0}
+.tile .k{font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.tile .v{font:600 16px var(--mono);margin-top:3px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+table{border-collapse:collapse;width:100%}
+th{font-size:11px;font-weight:500;color:var(--faint);text-align:right;padding:9px 16px;border-bottom:1px solid var(--line)}
+td{font:12px var(--mono);font-variant-numeric:tabular-nums;text-align:right;padding:8px 16px;border-bottom:1px solid var(--line)}
+th:first-child,td:first-child{text-align:left}
+tr:last-child td{border-bottom:0}
+td.empty-cell{text-align:left;font-family:var(--sans);color:var(--faint)}
+.tag{display:inline-block;min-width:64px;padding:1px 7px;border-radius:5px;font:600 10.5px var(--sans);letter-spacing:.3px;text-transform:uppercase;text-align:center}
+.tag.place{background:var(--paper-bg);color:var(--paper)}.tag.fill{background:var(--bid-bg);color:var(--bid)}
+.tag.cancel,.tag.shutdown,.tag.other{background:#1a212b;color:var(--muted)}
+.tag.pause,.tag.data_error,.tag.resume{background:var(--warn-bg);color:var(--warn)}
+.tag.halt{background:var(--ask-bg);color:var(--ask)}
+.events{max-height:330px;overflow-y:auto}
+.ev{display:grid;grid-template-columns:auto 1fr auto;gap:12px;align-items:center;padding:7px 16px;border-top:1px solid var(--line);font-size:12px}
+.ev:first-child{border-top:0}
+.ev .d{color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:11.5px}
+.ev .tm{font:11px var(--mono);color:var(--faint)}
+
+/* Performance */
+.perf{display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr)}
+.perf>div{min-width:0}
+.perf>div+div{border-left:1px solid var(--line)}
+.eq-wrap{height:210px;padding:4px 0 0}
+.perf .tiles{grid-template-columns:repeat(3,minmax(0,1fr));border-top:1px solid var(--line);border-bottom:0}
+.perf .tile:nth-child(4){border-left:0}
+.perf .tile:nth-child(n+4){border-top:1px solid var(--line)}
+.sec{padding:12px 16px 4px;font-size:11px;color:var(--muted)}
+tr.base td:first-child::after{content:" baseline";font:600 9.5px var(--sans);color:var(--paper);letter-spacing:.4px;text-transform:uppercase}
+.pos{color:var(--bid)}.neg{color:var(--ask)}
+
+#notes ul{margin:0;padding:12px 16px 14px 32px;display:grid;gap:5px;color:var(--muted);font-size:12px}
+footer{max-width:1680px;margin:0 auto;padding:8px 22px 22px;color:var(--faint);font-size:11px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
+
+@media(max-width:1280px){
+  #summary{grid-template-columns:repeat(4,minmax(0,1fr))}.stat.mid{grid-column:span 2}
+  .stat:nth-child(4){border-left:0}.stat:nth-child(n+4){border-top:1px solid var(--line)}
+  #book{grid-column:span 4}#chart{grid-column:span 8}#side{grid-column:1/-1;grid-template-columns:1fr 1fr}
+  #activity,#events-card{grid-column:1/-1}
+  .tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .tiles .tile:nth-child(4){border-left:0}.tiles .tile:nth-child(n+4){border-top:1px solid var(--line)}
+}
+@media(max-width:860px){
+  header{padding:10px 14px}main{padding:12px;gap:10px}
+  #summary{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .stat{border-left:0;border-top:1px solid var(--line)}.stat:first-child{grid-column:1/-1;border-top:0}
+  #book,#chart,#side{grid-column:1/-1}#side{grid-template-columns:1fr}
+  .perf{grid-template-columns:1fr}.perf>div+div{border-left:0;border-top:1px solid var(--line)}
+  .tiles{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .tiles .tile{border-left:0;border-top:1px solid var(--line)}.tiles .tile:nth-child(-n+2){border-top:0}
+  .tiles .tile:nth-child(even){border-left:1px solid var(--line)}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="2" y="9" width="5" height="11" rx="1.5" fill="#2fd08a"/><rect x="8.5" y="4" width="5" height="16" rx="1.5" fill="#8fb3ff"/><rect x="15" y="11" width="5" height="9" rx="1.5" fill="#f2557a"/></svg>
+    Liquidity MM <span class="ver" id="version"></span>
+  </div>
+  <div class="head-right">
+    <span class="pill"><span class="dot" id="status-dot"></span><span id="status-text">Waiting for run data</span></span>
+    <span class="pill"><span id="source">Source</span><b id="symbol">BTC/USDT</b></span>
+    <span class="pill paper-only">PAPER ONLY</span>
+  </div>
+</header>
+
+<main>
+<section class="card" id="summary">
+  <div class="stat mid"><div class="k">Mid price</div><div class="v num" id="s-mid"></div><div class="s" id="s-spread"></div></div>
+  <div class="stat"><div class="k">Best bid</div><div class="v num bid" id="s-bid"></div><div class="s" id="s-bid-size"></div></div>
+  <div class="stat"><div class="k">Best ask</div><div class="v num ask" id="s-ask"></div><div class="s" id="s-ask-size"></div></div>
+  <div class="stat"><div class="k">Paper equity</div><div class="v num" id="s-equity"></div><div class="s">USDT</div></div>
+  <div class="stat"><div class="k">Paper mark-to-market</div><div class="v num" id="s-pnl"></div><div class="s">USDT since start</div></div>
+  <div class="stat"><div class="k">Excess vs hold</div><div class="v num" id="s-excess"></div><div class="s">USDT</div></div>
+  <div class="stat"><div class="k">Engine</div><div class="v" id="s-engine"></div><div class="s" id="s-ticks"></div></div>
+</section>
+
+<section class="card" id="book">
+  <h2>Order book <span class="sub">Public snapshot</span></h2>
+  <div class="book-cols"><span>Price</span><span>Size</span><span>Total</span></div>
+  <div id="asks"></div>
+  <div class="spread-row"><span class="m num" id="book-mid"></span><span class="muted num" id="book-spread"></span></div>
+  <div id="bids"></div>
+  <div class="book-foot" id="book-foot"></div>
+</section>
+
+<section class="card" id="chart">
+  <div class="chart-head">
+    <div class="t" id="chart-symbol">BTC/USDT</div>
+    <div class="legend"><span><i style="border-color:var(--text)"></i>Observed mid</span><span><i style="border-color:var(--paper);border-top-style:dashed"></i>Open paper quotes</span></div>
+  </div>
+  <div class="chart-wrap"><svg id="price-svg" aria-label="Observed mid price"></svg></div>
+</section>
+
+<div id="side">
+  <section class="card">
+    <h2>Engine status <span class="sub">Read-only monitor</span></h2>
+    <div class="kv">
+      <div><span>Trade feed</span><b id="feed"></b></div>
+      <div><span>Queue estimator</span><b id="queue"></b></div>
+      <div><span>Visible queue depleted</span><b id="depleted"></b></div>
+      <div><span>Unknown-depth placements</span><b id="unknown"></b></div>
+      <div><span>Max drawdown</span><b id="drawdown"></b></div>
+      <div><span>Trade coverage (5m)</span><b id="coverage"></b></div>
+      <div><span>Public buys / sells (5m)</span><b id="flow"></b></div>
+      <div><span>Public trades (5m)</span><b id="trade-count"></b></div>
+    </div>
+  </section>
+  <section class="card">
+    <h2>Public trades <span class="sub">Seen by this page</span></h2>
+    <div class="tape-cols"><span>Time UTC</span><span>Price</span><span>Size</span></div>
+    <div class="tape" id="trades"></div>
+  </section>
+</div>
+
+<section class="card" id="activity">
+  <h2>Paper activity <span class="sub">Never submitted to an exchange</span></h2>
+  <div class="tiles" id="activity-tiles"></div>
+  <table><thead><tr><th>Order</th><th>Side</th><th>Price</th><th>Remaining</th><th>Visible queue ahead</th></tr></thead><tbody id="orders"></tbody></table>
+</section>
+
+<section class="card" id="events-card">
+  <h2>Audit events <span class="sub">Latest first</span></h2>
+  <div class="events" id="events"></div>
+</section>
+
+<section class="card" id="performance">
+  <h2>Performance and backtest <span class="sub">Hypothetical paper engine</span></h2>
+  <div class="perf">
+    <div>
+      <div class="chart-head" style="padding-top:12px"><div class="legend"><span><i style="border-color:var(--bid)"></i>Paper equity</span><span><i style="border-color:var(--faint)"></i>Hold opening inventory</span></div></div>
+      <div class="eq-wrap"><svg id="equity-svg" aria-label="Paper equity against holding"></svg></div>
+      <div class="tiles" id="perf-metrics"></div>
+    </div>
+    <div>
+      <div class="sec">Fee scenarios, full paper re-simulation</div>
+      <table><thead><tr><th>Maker fee (bps)</th><th>Fills</th><th>PnL</th><th>Fees</th><th>vs hold</th></tr></thead>
+        <tbody id="scenarios"><tr><td colspan="5" class="empty-cell">No scenario backtest in this run</td></tr></tbody></table>
+      <div class="sec">Added adverse execution cost, ex-post only</div>
+      <table><thead><tr><th>Added cost (bps)</th><th>Assumed cost</th><th>Stressed PnL</th></tr></thead>
+        <tbody id="stress"><tr><td colspan="3" class="empty-cell">No stress scenarios</td></tr></tbody></table>
+    </div>
+  </div>
+</section>
+
+<section class="card" id="notes">
+  <h2>Read before using these numbers</h2>
+  <ul>
+    <li>This screen only reads local run files. It cannot send, cancel or change orders; the paper engine is configured through the CLI.</li>
+    <li>Public order book snapshots do not reveal the real exchange queue. Paper fills are estimates, not executable PnL.</li>
+    <li>Arrival-mid shortfall includes price drift and is not real exchange slippage. Costs and PnL are simulated, not trading advice.</li>
+    <li>Opening-inventory cost basis defaults to unknown. Cost-basis realized and unrealized PnL is shown only when it can be computed without inventing an acquisition price.</li>
+  </ul>
+</section>
+</main>
+<footer><span>Liquidity MM <span id="version-foot"></span> · labeled public, replay or synthetic data with a hypothetical paper engine</span><span>No credentials · no exchange order submission</span></footer>
+
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const str=v=>v===null||v===undefined?'':String(v);
+const num=v=>{if(v===null||v===undefined||v==='')return NaN;return Number(v)};
+const fmt=(v,d=2,min)=>{const n=num(v);return Number.isFinite(n)?n.toLocaleString('en-US',{maximumFractionDigits:d,minimumFractionDigits:min??0}):''};
+const signed=(v,d=2)=>{const n=num(v);if(!Number.isFinite(n))return '';return (n>0?'+':'')+fmt(n,d,d)};
+const tone=v=>{const n=num(v);return !Number.isFinite(n)||n===0?'':n>0?'pos':'neg'};
+const esc=s=>str(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const set=(id,v)=>{$(id).textContent=str(v)};
+const hms=t=>str(t).substring(11,19);
+const basisLabel=v=>v==='unknown_opening_inventory_cost'?'Unknown opening cost':v==='empty_opening_inventory'?'Empty opening base':v==='provided'?'Provided':str(v);
+const tile=(k,v,cls='')=>`<div class="tile"><div class="k">${esc(k)}</div><div class="v ${esc(cls)}">${esc(v)}</div></div>`;
+const SVGNS='http://www.w3.org/2000/svg';
+
+let last=null;const tape=new Map();
+
+function setPnl(id,v){const e=$(id);e.textContent=signed(v);e.className='v num '+tone(v)}
+
+function bookSide(id,rows,side,mine,maxTotal){
+  let total=0;
+  const html=rows.map(r=>{total+=num(r.quantity)||0;return {r,total}})
+    .map(({r,total})=>{const w=Math.min(100,total/maxTotal*100);const isMine=mine.has(str(num(r.price)));
+      return `<div class="book-row ${side}${isMine?' mine':''}"><div class="depth" style="width:${w.toFixed(1)}%"></div><span class="${side==='a'?'ask':'bid'}">${esc(fmt(r.price,2,1))}</span><span>${esc(fmt(r.quantity,4))}</span><span class="muted">${esc(fmt(total,4))}</span></div>`});
+  if(side==='a')html.reverse();
+  $(id).innerHTML=html.join('')||'<div class="empty">No depth snapshot</div>';
+}
+
+function renderBook(m,orders){
+  const n=12,asks=(m.book_asks||[]).slice(0,n),bids=(m.book_bids||[]).slice(0,n);
+  const cum=rows=>rows.reduce((s,r)=>s+(num(r.quantity)||0),0);
+  const maxTotal=Math.max(cum(asks),cum(bids))||1;
+  const mine=new Set(orders.map(o=>str(num(o.price))));
+  bookSide('asks',asks,'a',mine,maxTotal);bookSide('bids',bids,'b',mine,maxTotal);
+  set('book-mid',fmt(m.mid,2,2));set('book-spread',m.spread_bps==null?'':fmt(m.spread_bps,2)+' bps');
+  const shown=new Set([...asks,...bids].map(r=>str(num(r.price))));
+  const outside=orders.filter(o=>!shown.has(str(num(o.price))));
+  $('book-foot').innerHTML=outside.length?outside.map(o=>`<div><span class="paper">Paper ${esc(o.side)}</span> <span class="num">${esc(fmt(o.price,2,2))}</span> sits beyond the shown depth${o.queue_ahead_base==null?'':`, <span class="num">${esc(fmt(o.queue_ahead_base,4))}</span> BTC visible ahead`}</div>`).join(''):orders.length?'<div><span class="paper">Paper quotes</span> are outlined in the book</div>':'<div>No open paper quotes</div>';
+}
+
+function el(tag,attrs,text){const e=document.createElementNS(SVGNS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(text!==undefined)e.textContent=text;return e}
+
+function niceTicks(lo,hi,count){const span=hi-lo;const raw=span/count;const mag=Math.pow(10,Math.floor(Math.log10(raw)));const step=[1,2,2.5,5,10].map(f=>f*mag).find(s=>s>=raw)||raw;const out=[];for(let v=Math.ceil(lo/step)*step;v<=hi+1e-9;v+=step)out.push(v);return out}
+
+function lineChart(svg,series,opts){
+  while(svg.firstChild)svg.removeChild(svg.firstChild);
+  const box=svg.getBoundingClientRect();const W=Math.max(200,box.width),H=Math.max(120,box.height);
+  svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  const padL=14,padR=72,padT=12,padB=24;
+  const all=series.flatMap(s=>s.values).concat(opts.levels.map(l=>l.value)).filter(Number.isFinite);
+  if(!all.length){svg.appendChild(el('text',{x:W/2,y:H/2,'text-anchor':'middle'},opts.empty));return}
+  let lo=Math.min(...all),hi=Math.max(...all);
+  if(hi-lo<1e-9){hi+=1;lo-=1}const pad=(hi-lo)*.08;lo-=pad;hi+=pad;
+  const n=Math.max(...series.map(s=>s.values.length));
+  const x=i=>padL+(n<=1?0:i/(n-1))*(W-padL-padR);
+  const y=v=>padT+(1-(v-lo)/(hi-lo))*(H-padT-padB);
+  const tagged=opts.levels.map(l=>y(l.value)).concat(series.filter(s=>s.tag).map(s=>y(s.values.at(-1))));
+  for(const t of niceTicks(lo,hi,4)){svg.appendChild(el('line',{class:'gridline',x1:padL,x2:W-padR,y1:y(t),y2:y(t)}));if(tagged.every(ty=>Math.abs(ty-y(t))>16))svg.appendChild(el('text',{x:W-padR+8,y:y(t)+3.5},fmt(t,opts.decimals,opts.decimals)))}
+  if(opts.times.length){svg.appendChild(el('text',{x:padL,y:H-7},opts.times[0]));svg.appendChild(el('text',{x:W-padR,y:H-7,'text-anchor':'end'},opts.times.at(-1)))}
+  for(const l of opts.levels){svg.appendChild(el('line',{x1:padL,x2:W-padR,y1:y(l.value),y2:y(l.value),stroke:l.color,'stroke-width':1.2,'stroke-dasharray':'5 4'}));
+    const tag=el('g',{});tag.appendChild(el('rect',{x:W-padR+2,y:y(l.value)-9,width:padR-4,height:18,rx:4,fill:'#16203a',stroke:l.color,'stroke-width':1}));
+    const t=el('text',{x:W-padR+8,y:y(l.value)+3.5},fmt(l.value,opts.decimals,opts.decimals));t.style.fill=l.color;tag.appendChild(t);svg.appendChild(tag)}
+  for(const s of series){const pts=s.values.map((v,i)=>[x(i),y(v)]).filter(p=>Number.isFinite(p[1]));if(!pts.length)continue;
+    const d=pts.map(([px,py],i)=>(i?'L':'M')+px.toFixed(1)+' '+py.toFixed(1)).join(' ');
+    if(s.fill){const g=el('linearGradient',{id:s.fill,x1:0,x2:0,y1:0,y2:1});g.appendChild(el('stop',{offset:0,'stop-color':s.color,'stop-opacity':.18}));g.appendChild(el('stop',{offset:1,'stop-color':s.color,'stop-opacity':0}));const defs=el('defs',{});defs.appendChild(g);svg.appendChild(defs);
+      svg.appendChild(el('path',{d:d+` L${pts.at(-1)[0].toFixed(1)} ${H-padB} L${pts[0][0].toFixed(1)} ${H-padB} Z`,fill:`url(#${s.fill})`}))}
+    svg.appendChild(el('path',{d,fill:'none',stroke:s.color,'stroke-width':s.width||1.8,'stroke-linejoin':'round'}));
+    if(s.tag){const [px,py]=pts.at(-1);svg.appendChild(el('circle',{cx:px,cy:py,r:3,fill:s.color}));
+      const g=el('g',{});g.appendChild(el('rect',{x:W-padR+2,y:py-9,width:padR-4,height:18,rx:4,fill:s.color}));const t=el('text',{x:W-padR+8,y:py+3.5},fmt(s.values.at(-1),opts.decimals,opts.decimals));t.style.fill='#0a0d12';t.style.fontWeight='600';g.appendChild(t);svg.appendChild(g)}}
+}
+
+function drawCharts(){
+  if(!last)return;const d=last;
+  const hist=d.price_history||[];const orders=d.open_paper_orders||[];
+  lineChart($('price-svg'),[{values:hist.map(h=>num(h.mid)),color:'#e7ebf2',fill:'pf',tag:true}],
+    {decimals:1,times:hist.length?[hms(hist[0].timestamp)+' UTC',hms(hist.at(-1).timestamp)+' UTC']:[],empty:'No observations yet',
+     levels:orders.map(o=>({value:num(o.price),color:o.side==='buy'?'#2fd08a':'#f2557a'}))});
+  const eq=d.equity_history||[];
+  lineChart($('equity-svg'),[{values:eq.map(p=>num(p.hold_equity_quote)),color:'#5b6577',width:1.4},{values:eq.map(p=>num(p.equity_quote)),color:'#2fd08a',fill:'ef',width:1.8}],
+    {decimals:2,times:eq.length?[hms(eq[0].timestamp)+' UTC',hms(eq.at(-1).timestamp)+' UTC']:[],empty:'No equity observations yet',levels:[]});
+}
+
+function renderTape(m){
+  const before=new Set(tape.keys());
+  for(const t of (m.public_trades||[])){const key=str(t.trade_id)||`${t.timestamp}|${t.price}|${t.quantity}|${t.taker_side}`;if(!tape.has(key))tape.set(key,t)}
+  const rows=[...tape.entries()].sort((a,b)=>str(b[1].timestamp).localeCompare(str(a[1].timestamp))).slice(0,60);
+  for(const k of [...tape.keys()])if(!rows.some(r=>r[0]===k))tape.delete(k);
+  $('trades').innerHTML=rows.map(([k,t])=>`<div class="tape-row${before.size&&!before.has(k)?' new':''}"><span class="tm">${esc(hms(t.timestamp))}</span><span class="${t.taker_side==='buy'?'bid':'ask'}">${esc(fmt(t.price,2,1))}</span><span>${esc(fmt(t.quantity,5))}</span></div>`).join('')||'<div class="empty">No public trades yet. Trades appear as the run polls them.</div>';
+}
+
+const feedBadge=v=>{const s=str(v);const c=s==='complete'?'ok':s==='bootstrap'||s==='not_requested'?'info':s?'warn':'info';return `<span class="badge ${c}">${esc(s||'unknown')}</span>`};
+
+function render(d){
+  last=d;const r=d.report||{},m=d.market||{},orders=d.open_paper_orders||[];
+  set('version','v'+str(d.version));set('version-foot','v'+str(d.version));
+  set('source',str(d.market_source||'Unspecified'));set('symbol',r.symbol||m.symbol||'');set('chart-symbol',(r.symbol||m.symbol||'')+' · observed mid');
+  set('s-mid',fmt(m.mid,2,2));set('s-spread',m.spread_bps==null?'':`Spread ${fmt(m.spread_bps,2)} bps`);
+  set('s-bid',fmt(m.best_bid,2,1));set('s-ask',fmt(m.best_ask,2,1));
+  const b0=(m.book_bids||[])[0],a0=(m.book_asks||[])[0];
+  set('s-bid-size',b0?fmt(b0.quantity,4)+' BTC':'');set('s-ask-size',a0?fmt(a0.quantity,4)+' BTC':'');
+  set('s-equity',fmt(r.ending_equity_quote,2,2));setPnl('s-pnl',r.mark_to_market_pnl_quote);setPnl('s-excess',r.pnl_excess_vs_hold_quote);
+  const halted=!!r.halt_reason;
+  $('s-engine').innerHTML=halted?`<span class="badge bad">Halted</span>`:`<span class="badge ok">Running</span>`;
+  set('s-ticks',halted?str(r.halt_reason):`${str(r.ticks)} ticks · ${str(r.open_orders)} open quotes`);
+  renderBook(m,orders);renderTape(m);
+  $('feed').innerHTML=feedBadge(r.trade_feed_status||m.trade_feed_status);
+  $('queue').innerHTML=r.queue_model_enabled?'<span class="badge info">Estimate on</span>':'<span class="badge warn">Off</span>';
+  set('depleted',fmt(r.queue_consumed_base,6)+' BTC');set('unknown',str(r.queue_unknown_placements??''));
+  set('drawdown',fmt(r.max_equity_drawdown_quote,2,2)+' USDT');set('coverage',str(r.rolling_5m_flow_data_coverage));
+  $('flow').innerHTML=`<span class="bid">${esc(fmt(r.rolling_5m_observed_external_buy_base,4))}</span> / <span class="ask">${esc(fmt(r.rolling_5m_observed_external_sell_base,4))}</span>`;
+  set('trade-count',str(r.rolling_5m_public_trade_event_count));
+  $('activity-tiles').innerHTML=[['Placements',r.placements],['Cancellations',r.cancellations],['Paper fills',r.paper_fills_count],['Open quotes',r.open_orders],['Skipped quotes',r.skipped_quotes],['Queue blocked trades',r.queue_blocked_trade_events]].map(([k,v])=>tile(k,str(v),'num')).join('');
+  $('orders').innerHTML=orders.map(o=>`<tr><td>${esc(o.order_id)}</td><td class="${o.side==='buy'?'bid':'ask'}">${esc(o.side)}</td><td>${esc(fmt(o.price,2,2))}</td><td>${esc(fmt(o.remaining,6))}</td><td>${esc(o.queue_ahead_base==null?str(o.queue_status):fmt(o.queue_ahead_base,4)+' BTC')}</td></tr>`).join('')||'<tr><td colspan="5" class="empty-cell">No open paper quotes</td></tr>';
+  $('events').innerHTML=(d.recent_events||[]).slice(-30).reverse().map(e=>{const kind=['place','fill','cancel','pause','resume','halt','data_error','shutdown'].includes(e.event)?e.event:'other';
+    const detail=[e.side,e.price&&fmt(e.price,2,2),e.quantity&&fmt(e.quantity,6),e.reason,e.order_id,e.description].filter(Boolean).join('  ');
+    return `<div class="ev"><span class="tag ${kind}">${esc(str(e.event).replace('_',' '))}</span><span class="d">${esc(detail)}</span><span class="tm">${esc(hms(e.timestamp))}</span></div>`}).join('')||'<div class="empty">No events yet</div>';
+  $('perf-metrics').innerHTML=[['Opening inventory PnL',signed(r.pnl_opening_inventory_mark_quote),tone(r.pnl_opening_inventory_mark_quote)],['Paper fill contribution',signed(r.pnl_paper_fills_at_end_mark_before_fees_quote),tone(r.pnl_paper_fills_at_end_mark_before_fees_quote)],['Paper fees',fmt(r.fee_paid_quote,4)],['Excess vs hold',signed(r.pnl_excess_vs_hold_quote),tone(r.pnl_excess_vs_hold_quote)],['Arrival-mid shortfall',r.arrival_mid_shortfall_quote==null?'No fills yet':fmt(r.arrival_mid_shortfall_quote,4)],['Cost basis',basisLabel(r.cost_basis_status)]].map(([k,v,c])=>tile(k,v,'num '+(c||''))).join('');
+  drawCharts();
+  const age=(Date.now()-Date.parse(d.snapshot_generated_at))/1000;const ended=(d.recent_events||[]).at(-1)?.event==='shutdown';
+  $('status-dot').className='dot '+(ended?'':age<20?'ok':'stale');
+  set('status-text',ended?`Run finished ${hms(d.snapshot_generated_at)} UTC`:age<20?`Live · updated ${Math.max(0,Math.round(age))}s ago`:`Stale · last update ${hms(d.snapshot_generated_at)} UTC`);
+}
+
+async function renderScenarios(){
+  try{const res=await fetch('/api/scenarios',{cache:'no-store'});if(!res.ok)throw Error('No scenarios');const data=await res.json();
+    const items=data.scenarios||[];const base=items[0];
+    const sorted=[...items].sort((a,b)=>num(a.maker_fee_bps)-num(b.maker_fee_bps));
+    $('scenarios').innerHTML=sorted.map(s=>`<tr${s===base?' class="base"':''}><td>${esc(fmt(s.maker_fee_bps,3))}</td><td>${esc(str(s.paper_fills_count))}</td><td class="${tone(s.pnl_quote)}">${esc(signed(s.pnl_quote,4))}</td><td>${esc(fmt(s.fee_paid_quote,4))}</td><td class="${tone(s.excess_vs_hold_quote)}">${esc(signed(s.excess_vs_hold_quote,4))}</td></tr>`).join('')||'<tr><td colspan="5" class="empty-cell">No scenario backtest in this run</td></tr>';
+    const stress=data.adverse_execution_cost_stress||[];
+    $('stress').innerHTML=stress.map(s=>`<tr><td>${esc(fmt(s.additional_adverse_cost_bps,2))}</td><td>${esc(fmt(s.additional_assumed_cost_quote,4))}</td><td class="${tone(s.pnl_after_assumed_cost_quote)}">${esc(signed(s.pnl_after_assumed_cost_quote,4))}</td></tr>`).join('')||'<tr><td colspan="3" class="empty-cell">No stress scenarios</td></tr>';
+  }catch(e){$('scenarios').innerHTML='<tr><td colspan="5" class="empty-cell">Scenario data unavailable</td></tr>';$('stress').innerHTML='<tr><td colspan="3" class="empty-cell">Stress data unavailable</td></tr>'}
+}
+
+async function refresh(){
+  try{const res=await fetch('/api/state',{cache:'no-store'});if(!res.ok)throw Error('No state file');render(await res.json())}
+  catch(e){$('status-dot').className='dot off';set('status-text',last?'Run state unavailable':'Waiting for run data')}
+}
+let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(drawCharts,120)});
+refresh();renderScenarios();setInterval(refresh,2000);setInterval(renderScenarios,15000);
+</script>
+</body>
+</html>

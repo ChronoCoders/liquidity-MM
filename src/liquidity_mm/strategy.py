@@ -5,7 +5,7 @@ from __future__ import annotations
 from decimal import Decimal
 
 from .config import Config
-from .book_aware import BookAwarePricing, BookChoice
+from .book_aware import BookAwarePricing, BookChoice, edge_limits
 from .model import D, MarketTick, Quote, Side, ceil_step, floor_step
 
 
@@ -39,12 +39,21 @@ class InventoryMaker:
             c.half_spread_bps,
             c.maker_fee_bps + self.volatility_bps * c.volatility_spread_factor,
         )
+        max_bid, min_ask = edge_limits(c, tick.mid)
         bid = floor_step(
-            min(reservation * (1 - half_spread / D("10000")), tick.best_ask - c.price_tick),
+            min(
+                reservation * (1 - half_spread / D("10000")),
+                tick.best_ask - c.price_tick,
+                max_bid,
+            ),
             c.price_tick,
         )
         ask = ceil_step(
-            max(reservation * (1 + half_spread / D("10000")), tick.best_bid + c.price_tick),
+            max(
+                reservation * (1 + half_spread / D("10000")),
+                tick.best_bid + c.price_tick,
+                min_ask,
+            ),
             c.price_tick,
         )
         if bid <= 0 or ask <= bid:
@@ -63,7 +72,10 @@ class InventoryMaker:
             self.book_aware_decisions += 1
             choice = self.book_pricing.choose(tick, quote, reservation)
             if choice is None:
+                # Book-aware pricing only improves quotes; when it cannot
+                # evaluate any candidate, the baseline quote stands.
                 self.book_aware_skipped_sides += 1
+                result.append(quote)
                 continue
             self.last_book_choices[quote.side] = choice
             if choice.selected_price != quote.price:

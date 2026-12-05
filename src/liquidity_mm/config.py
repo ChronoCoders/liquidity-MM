@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from dataclasses import dataclass, fields
 from decimal import Decimal
 import json
@@ -47,15 +49,29 @@ class Config:
         if not self.symbol or "/" not in self.symbol:
             raise ValueError("symbol must use BASE/QUOTE format")
         positive = (
-            "price_tick", "amount_step", "min_order_notional", "base_order_amount",
-            "max_order_notional", "max_base", "max_market_spread_bps",
-            "max_tick_change_bps", "max_drawdown_quote", "max_fill_participation",
+            "price_tick",
+            "amount_step",
+            "min_order_notional",
+            "base_order_amount",
+            "max_order_notional",
+            "max_base",
+            "max_market_spread_bps",
+            "max_tick_change_bps",
+            "max_drawdown_quote",
+            "max_fill_participation",
         )
         nonnegative = (
-            "initial_base", "initial_quote", "target_base", "half_spread_bps",
-            "maker_fee_bps", "inventory_skew_bps", "volatility_spread_factor",
-            "quote_refresh_bps", "book_min_edge_bps",
-            "book_max_improvement_bps", "book_queue_penalty_bps_per_base",
+            "initial_base",
+            "initial_quote",
+            "target_base",
+            "half_spread_bps",
+            "maker_fee_bps",
+            "inventory_skew_bps",
+            "volatility_spread_factor",
+            "quote_refresh_bps",
+            "book_min_edge_bps",
+            "book_max_improvement_bps",
+            "book_queue_penalty_bps_per_base",
             "book_queue_penalty_cap_bps",
         )
         for name in positive + nonnegative:
@@ -78,11 +94,13 @@ class Config:
             if getattr(self, name) > maximum:
                 raise ValueError(f"{name} exceeds the supported safety bound")
         if self.initial_base_cost_per_unit is not None and (
-            not isinstance(self.initial_base_cost_per_unit, Decimal) or
-            not self.initial_base_cost_per_unit.is_finite() or
-            self.initial_base_cost_per_unit <= 0
+            not isinstance(self.initial_base_cost_per_unit, Decimal)
+            or not self.initial_base_cost_per_unit.is_finite()
+            or self.initial_base_cost_per_unit <= 0
         ):
-            raise ValueError("initial_base_cost_per_unit must be a positive finite decimal")
+            raise ValueError(
+                "initial_base_cost_per_unit must be a positive finite decimal"
+            )
         if self.initial_base > self.max_base or self.target_base > self.max_base:
             raise ValueError("base inventory exceeds max_base")
         if not D("0") < self.max_quote_usage_fraction <= D("1"):
@@ -103,7 +121,7 @@ class Config:
         unknown = set(data) - allowed
         if unknown:
             raise ValueError(f"Unknown settings: {sorted(unknown)}")
-        converted: dict[str, object] = {}
+        converted: dict[str, Any] = {}
         defaults = cls()
         for key, raw in data.items():
             default = getattr(defaults, key)

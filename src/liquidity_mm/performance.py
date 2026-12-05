@@ -52,8 +52,10 @@ class PerformanceRecorder:
         self._basis_units = config.initial_base
         self._basis_total: Decimal | None = (
             config.initial_base * config.initial_base_cost_per_unit
-            if config.initial_base_cost_per_unit is not None else
-            D("0") if config.initial_base == 0 else None
+            if config.initial_base_cost_per_unit is not None
+            else D("0")
+            if config.initial_base == 0
+            else None
         )
 
     def _book_fill(self, fill: Fill) -> None:
@@ -85,31 +87,43 @@ class PerformanceRecorder:
     def observe(self, tick: MarketTick, broker: PaperBroker) -> None:
         if self.start_mid is None:
             self.start_mid = tick.mid
-        for fill in broker.fills[self._recorded_fills:]:
+        for fill in broker.fills[self._recorded_fills :]:
             self._book_fill(fill)
         self._recorded_fills = len(broker.fills)
         self.last_mid = tick.mid
-        initial_equity = self.config.initial_quote + self.config.initial_base * self.start_mid
+        initial_equity = (
+            self.config.initial_quote + self.config.initial_base * self.start_mid
+        )
         equity = broker.equity(tick.mid)
         hold_equity = self.config.initial_quote + self.config.initial_base * tick.mid
-        self.equity_curve.append(EquityPoint(
-            timestamp=tick.timestamp.isoformat(), mid_quote=tick.mid,
-            base_balance=broker.base_balance, quote_balance=broker.quote_balance,
-            equity_quote=equity, hold_equity_quote=hold_equity,
-            total_pnl_quote=equity - initial_equity,
-            hold_pnl_quote=hold_equity - initial_equity,
-            excess_vs_hold_quote=equity - hold_equity,
-            fees_paid_quote=self._fees, paper_fills_cumulative=len(broker.fills),
-        ))
+        self.equity_curve.append(
+            EquityPoint(
+                timestamp=tick.timestamp.isoformat(),
+                mid_quote=tick.mid,
+                base_balance=broker.base_balance,
+                quote_balance=broker.quote_balance,
+                equity_quote=equity,
+                hold_equity_quote=hold_equity,
+                total_pnl_quote=equity - initial_equity,
+                hold_pnl_quote=hold_equity - initial_equity,
+                excess_vs_hold_quote=equity - hold_equity,
+                fees_paid_quote=self._fees,
+                paper_fills_cumulative=len(broker.fills),
+            )
+        )
 
     def summary(self) -> dict[str, object]:
         if self.last_mid is None or self.start_mid is None:
-            return record_json({
-                "performance_available": False, "performance_observations": 0,
-                "cost_basis_status": "not_observed", "fee_paid_quote": D("0"),
-                "realized_pnl_cost_basis_quote": None,
-                "unrealized_pnl_cost_basis_quote": None,
-            })
+            return record_json(
+                {
+                    "performance_available": False,
+                    "performance_observations": 0,
+                    "cost_basis_status": "not_observed",
+                    "fee_paid_quote": D("0"),
+                    "realized_pnl_cost_basis_quote": None,
+                    "unrealized_pnl_cost_basis_quote": None,
+                }
+            )
         mid = self.last_mid
         opening_pnl = self.config.initial_base * (mid - self.start_mid)
         fill_pnl = self._signed_base * mid - self._signed_notional
@@ -117,52 +131,58 @@ class PerformanceRecorder:
         reconciliation = total - (opening_pnl + fill_pnl - self._fees)
         unrealized = (
             self._basis_units * mid - self._basis_total
-            if self._basis_total is not None else None
+            if self._basis_total is not None
+            else None
         )
         high = self.equity_curve[0].equity_quote
         max_dd = D("0")
         for point in self.equity_curve:
             high = max(high, point.equity_quote)
             max_dd = max(max_dd, high - point.equity_quote)
-        return record_json({
-            "performance_available": True,
-            "performance_observations": len(self.equity_curve),
-            "pnl_opening_inventory_mark_quote": opening_pnl,
-            "pnl_paper_fills_at_end_mark_before_fees_quote": fill_pnl,
-            "fee_paid_quote": self._fees,
-            "pnl_total_reconciled_quote": opening_pnl + fill_pnl - self._fees,
-            "pnl_reconciliation_error_quote": reconciliation,
-            "pnl_hold_initial_inventory_quote": opening_pnl,
-            "pnl_excess_vs_hold_quote": total - opening_pnl,
-            "paper_turnover_quote": self._turnover,
-            "paper_fee_bps_realized_on_turnover": (
-                self._fees / self._turnover * D("10000") if self._turnover else None
-            ),
-            "arrival_mid_shortfall_quote": (
-                self._arrival_shortfall if self._arrival_count else None
-            ),
-            "arrival_mid_shortfall_bps_on_all_fills": (
-                self._arrival_shortfall / self._turnover * D("10000")
-                if self._turnover and self._missing_arrival == 0 else None
-            ),
-            "arrival_mid_covered_fills": self._arrival_count,
-            "arrival_mid_missing_fills": self._missing_arrival,
-            "cost_basis_status": (
-                "provided" if self.config.initial_base_cost_per_unit is not None
-                else "empty_opening_inventory" if self.config.initial_base == 0
-                else "unknown_opening_inventory_cost"
-            ),
-            "realized_pnl_cost_basis_quote": (
-                self._realized_cost_basis if self._basis_total is not None else None
-            ),
-            "unrealized_pnl_cost_basis_quote": unrealized,
-            "max_snapshot_equity_drawdown_quote": max_dd,
-            "pnl_method": (
-                "Opening inventory mark movement + signed paper fill contributions at "
-                "latest observed mid - paper maker fees; not executable performance"
-            ),
-            "arrival_mid_method": (
-                "Signed paper fill price minus order-placement snapshot mid; includes "
-                "price drift, not actual exchange slippage or exchange latency"
-            ),
-        })
+        return record_json(
+            {
+                "performance_available": True,
+                "performance_observations": len(self.equity_curve),
+                "pnl_opening_inventory_mark_quote": opening_pnl,
+                "pnl_paper_fills_at_end_mark_before_fees_quote": fill_pnl,
+                "fee_paid_quote": self._fees,
+                "pnl_total_reconciled_quote": opening_pnl + fill_pnl - self._fees,
+                "pnl_reconciliation_error_quote": reconciliation,
+                "pnl_hold_initial_inventory_quote": opening_pnl,
+                "pnl_excess_vs_hold_quote": total - opening_pnl,
+                "paper_turnover_quote": self._turnover,
+                "paper_fee_bps_realized_on_turnover": (
+                    self._fees / self._turnover * D("10000") if self._turnover else None
+                ),
+                "arrival_mid_shortfall_quote": (
+                    self._arrival_shortfall if self._arrival_count else None
+                ),
+                "arrival_mid_shortfall_bps_on_all_fills": (
+                    self._arrival_shortfall / self._turnover * D("10000")
+                    if self._turnover and self._missing_arrival == 0
+                    else None
+                ),
+                "arrival_mid_covered_fills": self._arrival_count,
+                "arrival_mid_missing_fills": self._missing_arrival,
+                "cost_basis_status": (
+                    "provided"
+                    if self.config.initial_base_cost_per_unit is not None
+                    else "empty_opening_inventory"
+                    if self.config.initial_base == 0
+                    else "unknown_opening_inventory_cost"
+                ),
+                "realized_pnl_cost_basis_quote": (
+                    self._realized_cost_basis if self._basis_total is not None else None
+                ),
+                "unrealized_pnl_cost_basis_quote": unrealized,
+                "max_snapshot_equity_drawdown_quote": max_dd,
+                "pnl_method": (
+                    "Opening inventory mark movement + signed paper fill contributions at "
+                    "latest observed mid - paper maker fees; not executable performance"
+                ),
+                "arrival_mid_method": (
+                    "Signed paper fill price minus order-placement snapshot mid; includes "
+                    "price drift, not actual exchange slippage or exchange latency"
+                ),
+            }
+        )

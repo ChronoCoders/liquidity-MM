@@ -7,7 +7,7 @@ This module has no effect on paper/replay/backtest commands.
 from __future__ import annotations
 
 from collections import deque
-from dataclasses import dataclass, replace
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from decimal import Decimal
 import fcntl
@@ -16,6 +16,7 @@ import json
 import os
 from pathlib import Path
 import time
+from collections.abc import Callable
 from typing import Any, Protocol
 from uuid import uuid4
 
@@ -47,7 +48,9 @@ class LiveVenue(Protocol):
     def open_orders(self) -> list[dict[str, Any]]: ...
     def order(self, order_id: str, symbol: str) -> dict[str, Any]: ...
     def order_book(self, symbol: str) -> dict[str, Any]: ...
-    def precision(self, symbol: str, price: Decimal, quantity: Decimal) -> tuple[Decimal, Decimal]: ...
+    def precision(
+        self, symbol: str, price: Decimal, quantity: Decimal
+    ) -> tuple[Decimal, Decimal]: ...
     def place(self, symbol: str, quote: Quote, client_id: str) -> dict[str, Any]: ...
     def cancel(self, order_id: str, symbol: str) -> None: ...
     def cancel_all(self) -> None: ...
@@ -64,24 +67,34 @@ class KrakenSpotVenue:
         if not key or not secret:
             raise LiveSafetyError("KRAKEN_API_KEY and KRAKEN_API_SECRET are required")
         try:
-            import ccxt  # type: ignore[import-not-found]
+            import ccxt
         except ImportError as exc:
-            raise LiveSafetyError("Install the optional marketdata dependency (ccxt)") from exc
-        self.exchange = ccxt.kraken({
-            "apiKey": key, "secret": secret, "enableRateLimit": True,
-            "timeout": 10000, "options": {"defaultType": "spot"},
-        })
+            raise LiveSafetyError(
+                "Install the optional marketdata dependency (ccxt)"
+            ) from exc
+        self.exchange = ccxt.kraken(
+            {
+                "apiKey": key,
+                "secret": secret,
+                "enableRateLimit": True,
+                "timeout": 10000,
+                "options": {"defaultType": "spot"},
+            }
+        )
         try:
             _checked_call("public_market_catalog", self.exchange.load_markets)
-        except Exception:
+        except Exception as load_error:
             try:
                 self.exchange.close()
-            except Exception:
-                pass
+            except Exception as close_error:
+                raise LiveSafetyError(
+                    f"{load_error}; exchange close also failed: {type(close_error).__name__}"
+                ) from close_error
             raise
 
     def market_info(self, symbol: str) -> dict[str, Any]:
-        return self.exchange.market(symbol)
+        market: dict[str, Any] = self.exchange.market(symbol)
+        return market
 
     def maker_fee_fraction(self, symbol: str) -> Decimal:
         rate = self.exchange.fetch_trading_fee(symbol)
@@ -90,28 +103,41 @@ class KrakenSpotVenue:
         return dec(str(rate["maker"]))
 
     def balance(self) -> dict[str, Any]:
-        return self.exchange.fetch_balance()
+        balance: dict[str, Any] = self.exchange.fetch_balance()
+        return balance
 
     def open_orders(self) -> list[dict[str, Any]]:
         # Unfiltered, because Kraken's dead-man's switch is account-global.
-        return self.exchange.fetch_open_orders()
+        rows: list[dict[str, Any]] = self.exchange.fetch_open_orders()
+        return rows
 
     def order(self, order_id: str, symbol: str) -> dict[str, Any]:
-        return self.exchange.fetch_order(order_id, symbol)
+        row: dict[str, Any] = self.exchange.fetch_order(order_id, symbol)
+        return row
 
     def order_book(self, symbol: str) -> dict[str, Any]:
-        return self.exchange.fetch_order_book(symbol, limit=100)
+        book: dict[str, Any] = self.exchange.fetch_order_book(symbol, limit=100)
+        return book
 
-    def precision(self, symbol: str, price: Decimal, quantity: Decimal) -> tuple[Decimal, Decimal]:
-        return (dec(self.exchange.price_to_precision(symbol, str(price))),
-                dec(self.exchange.amount_to_precision(symbol, str(quantity))))
+    def precision(
+        self, symbol: str, price: Decimal, quantity: Decimal
+    ) -> tuple[Decimal, Decimal]:
+        return (
+            dec(self.exchange.price_to_precision(symbol, str(price))),
+            dec(self.exchange.amount_to_precision(symbol, str(quantity))),
+        )
 
     def place(self, symbol: str, quote: Quote, client_id: str) -> dict[str, Any]:
         # No market orders, leverage, margin, or fallback to taker execution.
-        return self.exchange.create_order(
-            symbol, "limit", quote.side.value, float(quote.quantity), float(quote.price),
+        created: dict[str, Any] = self.exchange.create_order(
+            symbol,
+            "limit",
+            quote.side.value,
+            float(quote.quantity),
+            float(quote.price),
             {"postOnly": True, "timeInForce": "GTC", "clientOrderId": client_id},
         )
+        return created
 
     def cancel(self, order_id: str, symbol: str) -> None:
         self.exchange.cancel_order(order_id, symbol)
@@ -136,16 +162,22 @@ class LiveLimits:
     poll_seconds: int = 10
 
     def validate(self, config: Config) -> None:
-        if any(not v.is_finite() or v <= 0 for v in (
-            self.order_notional_quote, self.drawdown_quote,
-        )):
+        if any(
+            not v.is_finite() or v <= 0
+            for v in (
+                self.order_notional_quote,
+                self.drawdown_quote,
+            )
+        ):
             raise LiveSafetyError("Live financial limits must be positive and finite")
         if self.order_notional_quote > config.max_order_notional:
             raise LiveSafetyError("Live order cap exceeds strategy config cap")
         if self.drawdown_quote > config.max_drawdown_quote:
             raise LiveSafetyError("Live drawdown cap exceeds strategy config cap")
         if not 1 <= self.cycles <= 500 or not 5 <= self.poll_seconds <= 20:
-            raise LiveSafetyError("Live cycles must be 1..500 and poll interval 5..20 seconds")
+            raise LiveSafetyError(
+                "Live cycles must be 1..500 and poll interval 5..20 seconds"
+            )
 
 
 class DurableAudit:
@@ -157,9 +189,13 @@ class DurableAudit:
         self.handle = os.fdopen(fd, "w", encoding="utf-8")
 
     def write(self, kind: str, **values: Any) -> None:
-        row = record_json({
-            "timestamp": datetime.now(timezone.utc), "event": kind, **values,
-        })
+        row = record_json(
+            {
+                "timestamp": datetime.now(timezone.utc),
+                "event": kind,
+                **values,
+            }
+        )
         self.handle.write(json.dumps(row, sort_keys=True) + "\n")
         self.handle.flush()
         os.fsync(self.handle.fileno())
@@ -178,12 +214,16 @@ class AccountLock:
         folder.mkdir(parents=True, exist_ok=True, mode=0o700)
         os.chmod(folder, 0o700)
         identifier = hashlib.sha256(api_key.encode("utf-8")).hexdigest()[:24]
-        fd = os.open(folder / f"kraken-{identifier}.lock", os.O_CREAT | os.O_RDWR, 0o600)
+        fd = os.open(
+            folder / f"kraken-{identifier}.lock", os.O_CREAT | os.O_RDWR, 0o600
+        )
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             os.close(fd)
-            raise LiveSafetyError("Another live session is already running for this API key") from exc
+            raise LiveSafetyError(
+                "Another live session is already running for this API key"
+            ) from exc
         self.fd = fd
 
     def close(self) -> None:
@@ -193,17 +233,35 @@ class AccountLock:
 
 def _balances(raw: dict[str, Any], code: str) -> tuple[Decimal, Decimal]:
     entry = raw.get(code)
-    if not isinstance(entry, dict) or entry.get("total") is None or entry.get("free") is None:
-        # A genuinely zero balance can be missing from some exchange replies.
-        total_by_code = raw.get("total") if isinstance(raw.get("total"), dict) else {}
-        free_by_code = raw.get("free") if isinstance(raw.get("free"), dict) else {}
-        total = dec(str(total_by_code.get(code, "0") or "0"))
-        free = dec(str(free_by_code.get(code, "0") or "0"))
-        if code not in total_by_code or code not in free_by_code:
-            raise LiveSafetyError(f"Account balance for {code} is not independently available")
+    if (
+        isinstance(entry, dict)
+        and entry.get("total") is not None
+        and entry.get("free") is not None
+    ):
+        total_raw, free_raw = entry["total"], entry["free"]
     else:
-        total = dec(str(entry["total"]))
-        free = dec(str(entry["free"]))
+        totals, frees = raw.get("total"), raw.get("free")
+        if (
+            isinstance(totals, dict)
+            and isinstance(frees, dict)
+            and code not in raw
+            and code not in totals
+            and code not in frees
+        ):
+            # Kraken leaves assets the account does not hold out of its balance
+            # response, so an asset absent from every map is a zero balance.
+            return D("0"), D("0")
+        if (
+            not isinstance(totals, dict)
+            or not isinstance(frees, dict)
+            or totals.get(code) is None
+            or frees.get(code) is None
+        ):
+            raise LiveSafetyError(
+                f"Account balance for {code} is not independently available"
+            )
+        total_raw, free_raw = totals[code], frees[code]
+    total, free = dec(str(total_raw)), dec(str(free_raw))
     if total < 0 or free < 0 or free > total:
         raise LiveSafetyError(f"Invalid {code} account balance")
     return total, free
@@ -214,6 +272,17 @@ def _exchange_order_id(raw: dict[str, Any]) -> str:
     if not isinstance(value, str) or not value or len(value) > 128:
         raise LiveSafetyError("Missing or invalid exchange order ID")
     return value
+
+
+@dataclass
+class LiveCounts:
+    placements: int = 0
+    cancellations: int = 0
+    filled_base: Decimal = D("0")
+    observed_cost_quote: Decimal = D("0")
+    partial_fill_updates: int = 0
+    ticks: int = 0
+    skipped: int = 0
 
 
 @dataclass
@@ -232,9 +301,17 @@ class TrackedOrder:
 class LiveController:
     """Two-sided bounded live MM, with one authenticated order per side."""
 
-    def __init__(self, config: Config, limits: LiveLimits, venue: LiveVenue,
-                 audit: DurableAudit, *, stop_file: Path, clock=time.monotonic,
-                 sleeper=time.sleep) -> None:
+    def __init__(
+        self,
+        config: Config,
+        limits: LiveLimits,
+        venue: LiveVenue,
+        audit: DurableAudit,
+        *,
+        stop_file: Path,
+        clock: Callable[[], float] = time.monotonic,
+        sleeper: Callable[[float], None] = time.sleep,
+    ) -> None:
         limits.validate(config)
         self.config = config
         self.limits = limits
@@ -253,9 +330,7 @@ class LiveController:
         self.initial_equity: Decimal | None = None
         self.high_equity: Decimal | None = None
         self.max_drawdown: Decimal = D("0")
-        self.counts = {"placements": 0, "cancellations": 0, "filled_base": D("0"),
-                       "observed_cost_quote": D("0"), "partial_fill_updates": 0,
-                       "ticks": 0, "skipped": 0}
+        self.counts = LiveCounts()
         self.armed = False
         self.symbol = config.symbol
         self.base_code, self.quote_code = config.symbol.split("/", 1)
@@ -274,7 +349,12 @@ class LiveController:
         before = self.clock()
         bids = book.get("bids")
         asks = book.get("asks")
-        if not isinstance(bids, list) or not isinstance(asks, list) or not bids or not asks:
+        if (
+            not isinstance(bids, list)
+            or not isinstance(asks, list)
+            or not bids
+            or not asks
+        ):
             raise LiveSafetyError("Missing public order book")
         exchange_time_ms = book.get("timestamp")
         if exchange_time_ms is not None:
@@ -284,27 +364,42 @@ class LiveController:
                 raise LiveSafetyError("Stale or future-dated exchange book")
         if len(bids) > 500 or len(asks) > 500:
             raise LiveSafetyError("Unexpected book depth")
+
         def parse_level(level: Any) -> BookLevel:
             if not isinstance(level, (list, tuple)) or len(level) < 2:
                 raise LiveSafetyError("Invalid book level")
             return BookLevel(dec(str(level[0])), dec(str(level[1])))
+
         bid_levels = tuple(parse_level(item) for item in bids)
         ask_levels = tuple(parse_level(item) for item in asks)
-        tick = MarketTick(datetime.now(timezone.utc), self.symbol,
-                          bid_levels[0].price, ask_levels[0].price,
-                          book_bids=bid_levels, book_asks=ask_levels)
+        tick = MarketTick(
+            datetime.now(timezone.utc),
+            self.symbol,
+            bid_levels[0].price,
+            ask_levels[0].price,
+            book_bids=bid_levels,
+            book_asks=ask_levels,
+        )
         if self.last_mid is not None:
-            if abs(tick.mid / self.last_mid - D("1")) * D("10000") > self.config.max_tick_change_bps:
+            if (
+                abs(tick.mid / self.last_mid - D("1")) * D("10000")
+                > self.config.max_tick_change_bps
+            ):
                 raise LiveSafetyError("Market price jump exceeds configured threshold")
         if tick.spread_bps > self.config.max_market_spread_bps:
             raise LiveSafetyError("Market spread exceeds configured threshold")
-        if self.last_book_time is not None and before - self.last_book_time > self.config.max_gap_seconds:
+        if (
+            self.last_book_time is not None
+            and before - self.last_book_time > self.config.max_gap_seconds
+        ):
             raise LiveSafetyError("Market sampling gap exceeds configured threshold")
         self.last_book_time = before
         self.last_mid = tick.mid
         return tick
 
-    def _check_account(self, raw: dict[str, Any], mid: Decimal) -> tuple[Decimal, Decimal]:
+    def _check_account(
+        self, raw: dict[str, Any], mid: Decimal
+    ) -> tuple[Decimal, Decimal]:
         base_total, base_free = _balances(raw, self.base_code)
         quote_total, quote_free = _balances(raw, self.quote_code)
         if base_total > self.config.max_base:
@@ -312,9 +407,9 @@ class LiveController:
         equity = quote_total + base_total * mid
         if self.initial_equity is None:
             self.initial_equity = equity
-            self.high_equity = equity
-        assert self.high_equity is not None
-        self.high_equity = max(self.high_equity, equity)
+        self.high_equity = (
+            equity if self.high_equity is None else max(self.high_equity, equity)
+        )
         self.max_drawdown = max(self.max_drawdown, self.high_equity - equity)
         if self.max_drawdown > self.limits.drawdown_quote:
             raise LiveSafetyError("Live mark-to-market drawdown cap reached")
@@ -325,13 +420,18 @@ class LiveController:
     def _reconcile(self, open_rows: list[dict[str, Any]]) -> None:
         if not isinstance(open_rows, list):
             raise LiveSafetyError("Unrecognized open order response")
-        open_ids = {_exchange_order_id(row) for row in open_rows}
+        open_by_id = {_exchange_order_id(row): row for row in open_rows}
+        open_ids = set(open_by_id)
         if len(open_ids) != len(open_rows):
             raise LiveSafetyError("Duplicate open order records")
         if open_ids - self.known_ids:
             raise LiveSafetyError("Unexpected foreign order in exclusive account")
         for side, tracked in list(self.orders.items()):
-            row = self.venue.order(tracked.order_id, self.symbol)
+            # The open-order list carries full order rows; a separate query is
+            # only needed for an order that has left it.
+            row = open_by_id.get(tracked.order_id)
+            if row is None:
+                row = self.venue.order(tracked.order_id, self.symbol)
             if _exchange_order_id(row) != tracked.order_id:
                 raise LiveSafetyError("Order ID changed during reconciliation")
             if row.get("side") != side.value or row.get("symbol") != self.symbol:
@@ -346,7 +446,10 @@ class LiveController:
             exchange_amount = row.get("amount")
             if exchange_amount is None:
                 raise LiveSafetyError("Exchange order amount unavailable")
-            if abs(dec(str(exchange_amount)) - tracked.amount) > self.config.amount_step:
+            if (
+                abs(dec(str(exchange_amount)) - tracked.amount)
+                > self.strategy.config.amount_step
+            ):
                 raise LiveSafetyError("Unexpected exchange order amount")
             exchange_price = row.get("price")
             if exchange_price is None or dec(str(exchange_price)) != tracked.price:
@@ -361,18 +464,31 @@ class LiveController:
             if cost is not None and cost < tracked.cost:
                 raise LiveSafetyError("Non-monotonic exchange cumulative cost")
             if cost is not None:
-                self.counts["observed_cost_quote"] += cost - tracked.cost
+                self.counts.observed_cost_quote += cost - tracked.cost
                 tracked.cost = cost
             if filled > tracked.filled:
                 delta = filled - tracked.filled
-                self.counts["filled_base"] += delta
-                self.counts["partial_fill_updates"] += 1
-                self.audit.write("exchange_fill_observed", order_id=tracked.order_id,
-                                 side=side, filled_delta=delta, cumulative_filled=filled,
-                                 cumulative_cost_quote=cost, fee_status="unverified")
+                self.counts.filled_base += delta
+                self.counts.partial_fill_updates += 1
+                self.audit.write(
+                    "exchange_fill_observed",
+                    order_id=tracked.order_id,
+                    side=side,
+                    filled_delta=delta,
+                    cumulative_filled=filled,
+                    cumulative_cost_quote=cost,
+                    fee_status="unverified",
+                )
                 tracked.filled = filled
             status = row.get("status")
-            if status not in ("open", "closed", "canceled", "cancelled", "expired", "rejected"):
+            if status not in (
+                "open",
+                "closed",
+                "canceled",
+                "cancelled",
+                "expired",
+                "rejected",
+            ):
                 raise LiveSafetyError("Unknown exchange order status")
             tracked.status = status
             if status == "open" and tracked.order_id not in open_ids:
@@ -380,25 +496,30 @@ class LiveController:
             if status != "open" and tracked.order_id in open_ids:
                 raise LiveSafetyError("Terminal order still present in open order list")
             if status != "open":
-                self.audit.write("exchange_order_terminal", order_id=tracked.order_id,
-                                 side=side, status=status, filled=tracked.filled)
+                self.audit.write(
+                    "exchange_order_terminal",
+                    order_id=tracked.order_id,
+                    side=side,
+                    status=status,
+                    filled=tracked.filled,
+                )
                 del self.orders[side]
 
-    def _cancel(self, side: Side, reason: str) -> None:
-        tracked = self.orders.get(side)
-        if tracked is None:
-            return
-        self._rate_action()
-        self.audit.write("cancel_intent", order_id=tracked.order_id, reason=reason)
-        self.venue.cancel(tracked.order_id, self.symbol)
-        self.audit.write("cancel_ack", order_id=tracked.order_id)
+    def _cancel(self, cancels: dict[Side, str]) -> None:
+        for side, reason in cancels.items():
+            tracked = self.orders[side]
+            self._rate_action()
+            self.audit.write("cancel_intent", order_id=tracked.order_id, reason=reason)
+            self.venue.cancel(tracked.order_id, self.symbol)
+            self.audit.write("cancel_ack", order_id=tracked.order_id)
         self._reconcile(self.venue.open_orders())
-        if side in self.orders:
+        if any(side in self.orders for side in cancels):
             raise LiveSafetyError("Cancellation not confirmed; cannot replace quote")
-        self.counts["cancellations"] += 1
+        self.counts.cancellations += len(cancels)
 
-    def _can_place(self, quote: Quote, tick: MarketTick,
-                   balance: dict[str, Any]) -> bool:
+    def _can_place(
+        self, quote: Quote, tick: MarketTick, balance: dict[str, Any]
+    ) -> bool:
         c = self.config
         if quote.price <= 0 or quote.quantity <= 0:
             return False
@@ -411,27 +532,52 @@ class LiveController:
         # Ex-ante economic minimum only; not a profitability guarantee.
         if self.applied_maker_fee_bps is None:
             return False
-        edge_bps = (tick.mid - quote.price if quote.side is Side.BUY
-                    else quote.price - tick.mid) / tick.mid * D("10000")
+        edge_bps = (
+            (
+                tick.mid - quote.price
+                if quote.side is Side.BUY
+                else quote.price - tick.mid
+            )
+            / tick.mid
+            * D("10000")
+        )
         if edge_bps < self.applied_maker_fee_bps + c.book_min_edge_bps:
             return False
         notional = quote.price * quote.quantity
-        if notional < max(c.min_order_notional, getattr(self, "exchange_min_cost", D("0"))) or notional > min(
-            c.max_order_notional, self.limits.order_notional_quote,
+        if notional < max(
+            c.min_order_notional, getattr(self, "exchange_min_cost", D("0"))
+        ) or notional > min(
+            c.max_order_notional,
+            self.limits.order_notional_quote,
         ):
             return False
         base_total, base_free = _balances(balance, self.base_code)
         quote_total, quote_free = _balances(balance, self.quote_code)
         if quote.side is Side.BUY:
-            reserved_base = sum((o.amount - o.filled for o in self.orders.values()
-                                 if o.side is Side.BUY), D("0"))
-            reserved_quote = sum((o.price * (o.amount - o.filled)
-                                  for o in self.orders.values() if o.side is Side.BUY), D("0"))
+            reserved_base = sum(
+                (
+                    o.amount - o.filled
+                    for o in self.orders.values()
+                    if o.side is Side.BUY
+                ),
+                D("0"),
+            )
+            reserved_quote = sum(
+                (
+                    o.price * (o.amount - o.filled)
+                    for o in self.orders.values()
+                    if o.side is Side.BUY
+                ),
+                D("0"),
+            )
             if base_total + reserved_base + quote.quantity > c.max_base:
                 return False
             if reserved_quote + notional > quote_total * c.max_quote_usage_fraction:
                 return False
-            if notional * (D("1") + c.maker_fee_bps / D("10000")) > quote_free:
+            if (
+                notional * (D("1") + self.applied_maker_fee_bps / D("10000"))
+                > quote_free
+            ):
                 return False
         elif quote.quantity > base_free:
             return False
@@ -442,54 +588,77 @@ class LiveController:
         self.strategy.update_market(tick)
         desired = {q.side: q for q in self.strategy.generate(tick, base_total)}
         # No quote for a side means the old quote must be removed.
+        cancels: dict[Side, str] = {}
         for side in (Side.BUY, Side.SELL):
             proposed = desired.get(side)
             old = self.orders.get(side)
             if old is None:
                 continue
             if proposed is None:
-                self._cancel(side, "strategy_omitted_side")
+                cancels[side] = "strategy_omitted_side"
                 continue
             changed_bps = abs(old.price / proposed.price - D("1")) * D("10000")
             age = self.clock() - old.created_monotonic
-            if (changed_bps >= self.config.quote_refresh_bps
-                    and age >= self.config.min_quote_lifetime_seconds):
-                self._cancel(side, "reprice")
-        # Re-fetch balances after cancels; never assume reservation was released.
-        balance = self.venue.balance()
-        self._reconcile(self.venue.open_orders())
+            if (
+                changed_bps >= self.config.quote_refresh_bps
+                and age >= self.config.min_quote_lifetime_seconds
+            ):
+                cancels[side] = "reprice"
+        if cancels:
+            self._cancel(cancels)
+            # Re-fetch balances after cancels; never assume reservation was released.
+            balance = self.venue.balance()
+        placeable: list[Quote] = []
         for side in (Side.BUY, Side.SELL):
             if side in self.orders or side not in desired:
                 continue
             raw = desired[side]
             price, quantity = self.venue.precision(self.symbol, raw.price, raw.quantity)
+            if price != raw.price or quantity != raw.quantity:
+                raise LiveSafetyError("Exchange precision changed a strategy quote")
             quote = Quote(side, price, quantity)
             if not self._can_place(quote, tick, balance):
-                self.counts["skipped"] += 1
+                self.counts.skipped += 1
                 continue
+            placeable.append(quote)
+        if not placeable:
+            return
+        # Every new order starts under a freshly renewed server-side timer.
+        self._arm()
+        for quote in placeable:
+            side = quote.side
             self._rate_action()
             client_id = uuid4().hex  # Kraken accepts a 32-hex short UUID client ID.
-            self.audit.write("create_intent", client_order_id=client_id, side=side,
-                             price=quote.price, quantity=quote.quantity, symbol=self.symbol)
+            self.audit.write(
+                "create_intent",
+                client_order_id=client_id,
+                side=side,
+                price=quote.price,
+                quantity=quote.quantity,
+                symbol=self.symbol,
+            )
             # An ambiguous create response is fatal: account-wide cancel + deadman.
             result = self.venue.place(self.symbol, quote, client_id)
             order_id = _exchange_order_id(result)
             if order_id in self.known_ids:
                 raise LiveSafetyError("Duplicate exchange order ID")
             self.known_ids.add(order_id)
-            self.orders[side] = TrackedOrder(order_id, client_id, side,
-                                             price, quantity, self.clock())
+            self.orders[side] = TrackedOrder(
+                order_id, client_id, side, quote.price, quote.quantity, self.clock()
+            )
             self.audit.write("create_ack", order_id=order_id, client_order_id=client_id)
-            self.counts["placements"] += 1
-            # Immediately verify the exchange's actual order state. This also
-            # detects unexpected taker fills or exchange-side rejections.
-            self._reconcile(self.venue.open_orders())
-            balance = self.venue.balance()
+            self.counts.placements += 1
+        # Verify the exchange's actual order state. This also detects
+        # unexpected taker fills or exchange-side rejections.
+        self._reconcile(self.venue.open_orders())
 
     def preflight(self) -> dict[str, Any]:
         market = self.venue.market_info(self.symbol)
-        if (market.get("spot") is not True or market.get("active") is not True
-                or market.get("contract") is True):
+        if (
+            market.get("spot") is not True
+            or market.get("active") is not True
+            or market.get("contract") is True
+        ):
             raise LiveSafetyError("Only active Kraken spot markets are supported")
         if market.get("symbol") != self.symbol:
             raise LiveSafetyError("Market symbol identity mismatch")
@@ -502,37 +671,67 @@ class LiveController:
             raise LiveSafetyError("Exchange order limits are invalid")
         if self.config.base_order_amount < dec(str(amount_min)):
             raise LiveSafetyError("Order amount is under exchange minimum")
+        precision = market.get("precision") or {}
+        if precision.get("price") is None or precision.get("amount") is None:
+            raise LiveSafetyError("Exchange price or amount precision is unavailable")
+        price_tick = dec(str(precision["price"]))
+        amount_step = dec(str(precision["amount"]))
+        if price_tick <= 0 or amount_step <= 0:
+            raise LiveSafetyError("Exchange price or amount precision is invalid")
         self.exchange_min_amount = dec(str(amount_min))
         self.exchange_min_cost = dec(str(cost_min))
         fee_fraction = self.venue.maker_fee_fraction(self.symbol)
         if not D("0") <= fee_fraction <= D("0.05"):
-            raise LiveSafetyError("Account maker fee is missing or outside a safe bound")
+            raise LiveSafetyError(
+                "Account maker fee is missing or outside a safe bound"
+            )
         self.applied_maker_fee_bps = max(
             self.config.maker_fee_bps, fee_fraction * D("10000")
         )
-        self.strategy = InventoryMaker(replace(
-            self.config, maker_fee_bps=self.applied_maker_fee_bps
-        ))
+        self.strategy = InventoryMaker(
+            replace(
+                self.config,
+                maker_fee_bps=self.applied_maker_fee_bps,
+                price_tick=price_tick,
+                amount_step=amount_step,
+            )
+        )
         if self.venue.open_orders():
-            raise LiveSafetyError("Account has existing orders; use a dedicated empty Spot account")
+            raise LiveSafetyError(
+                "Account has existing orders; use a dedicated empty Spot account"
+            )
         balance = self.venue.balance()
         tick = self._check_book(self.venue.order_book(self.symbol))
         base, quote = self._check_account(balance, tick.mid)
         self.market = market
-        self.audit.write("preflight_passed", symbol=self.symbol, base_total=base,
-                         quote_total=quote, mid=tick.mid,
-                         live_order_cap=self.limits.order_notional_quote,
-                         live_drawdown_cap=self.limits.drawdown_quote,
-                         actual_account_maker_fee_bps=fee_fraction * D("10000"),
-                         applied_maker_fee_bps=self.applied_maker_fee_bps)
-        return {"symbol": self.symbol, "base_total": str(base),
-                "quote_total": str(quote), "mid": str(tick.mid),
-                "open_orders": 0, "spot_verified": True,
-                "account_maker_fee_bps": str(fee_fraction * D("10000")),
-                "applied_maker_fee_bps": str(self.applied_maker_fee_bps)}
+        self.audit.write(
+            "preflight_passed",
+            symbol=self.symbol,
+            base_total=base,
+            quote_total=quote,
+            mid=tick.mid,
+            live_order_cap=self.limits.order_notional_quote,
+            live_drawdown_cap=self.limits.drawdown_quote,
+            actual_account_maker_fee_bps=fee_fraction * D("10000"),
+            applied_maker_fee_bps=self.applied_maker_fee_bps,
+        )
+        return {
+            "symbol": self.symbol,
+            "base_total": str(base),
+            "quote_total": str(quote),
+            "mid": str(tick.mid),
+            "open_orders": 0,
+            "spot_verified": True,
+            "account_maker_fee_bps": str(fee_fraction * D("10000")),
+            "applied_maker_fee_bps": str(self.applied_maker_fee_bps),
+        }
 
     def _arm(self) -> None:
         # The account-global Kraken timer cancels orders if this process dies.
+        # Renewal must come well before expiry, or the timer may already have
+        # cancelled orders that reconciliation would then treat as normal.
+        if self.armed and self.clock() - self.last_arm_at >= 30:
+            raise LiveSafetyError("Dead-man's-switch renewal overdue")
         self.venue.deadman(60000)
         self.armed = True
         self.last_arm_at = self.clock()
@@ -550,20 +749,23 @@ class LiveController:
                     self.sleeper(self.limits.poll_seconds)
                 if self.stop_file.exists():
                     raise LiveSafetyError("Local STOP file detected")
-                if self.armed and self.clock() - self.last_arm_at >= 30:
-                    raise LiveSafetyError("Dead-man's-switch renewal overdue")
                 self._arm()
                 self._reconcile(self.venue.open_orders())
                 tick = self._check_book(self.venue.order_book(self.symbol))
                 account = self.venue.balance()
                 base, quote = self._check_account(account, tick.mid)
                 self._make_quotes(tick, account)
-                self.counts["ticks"] += 1
-                self.audit.write("tick", cycle=number + 1, mid=tick.mid,
-                                 base_total=base, quote_total=quote,
-                                 observed_mark_equity=quote + base * tick.mid,
-                                 max_drawdown=self.max_drawdown,
-                                 open_order_ids=[o.order_id for o in self.orders.values()])
+                self.counts.ticks += 1
+                self.audit.write(
+                    "tick",
+                    cycle=number + 1,
+                    mid=tick.mid,
+                    base_total=base,
+                    quote_total=quote,
+                    observed_mark_equity=quote + base * tick.mid,
+                    max_drawdown=self.max_drawdown,
+                    open_order_ids=[o.order_id for o in self.orders.values()],
+                )
         except BaseException as exc:
             failure = exc
             self.audit.write("halt", reason=type(exc).__name__)
@@ -584,8 +786,10 @@ class LiveController:
                 self.armed = False
                 self.audit.write("deadman_disarmed")
             except BaseException as cleanup_error:
-                self.audit.write("cleanup_unconfirmed_deadman_active",
-                                 reason=type(cleanup_error).__name__)
+                self.audit.write(
+                    "cleanup_unconfirmed_deadman_active",
+                    reason=type(cleanup_error).__name__,
+                )
                 if failure is None:
                     failure = cleanup_error
         if failure is not None:
@@ -593,23 +797,39 @@ class LiveController:
                 f"LIVE HALTED: {type(failure).__name__}; "
                 "review audit and Kraken open orders immediately"
             ) from failure
-        return {"mode": "LIVE", "venue": "kraken_spot",
-                "symbol": self.symbol, "deadman_disarmed": not self.armed,
-                "counts": record_json(self.counts),
-                "max_observed_drawdown_quote": str(self.max_drawdown),
-                "realized_pnl_quote": None,
-                "fees_quote": None,
-                "applied_maker_fee_bps": str(self.applied_maker_fee_bps),
-                "accounting_status": "not_reconciled_to_private_trade_ledger"}
+        return {
+            "mode": "LIVE",
+            "venue": "kraken_spot",
+            "symbol": self.symbol,
+            "deadman_disarmed": not self.armed,
+            "counts": record_json(asdict(self.counts)),
+            "max_observed_drawdown_quote": str(self.max_drawdown),
+            "realized_pnl_quote": None,
+            "fees_quote": None,
+            "applied_maker_fee_bps": str(self.applied_maker_fee_bps),
+            "accounting_status": "not_reconciled_to_private_trade_ledger",
+        }
 
 
-def run_live(config: Config, limits: LiveLimits, out: Path, *, venue: LiveVenue | None = None,
-             stop_file: Path | None = None, consent_token: str = "",
-             clock=time.monotonic, sleeper=time.sleep) -> dict[str, Any]:
+def run_live(
+    config: Config,
+    limits: LiveLimits,
+    out: Path,
+    *,
+    venue: LiveVenue | None = None,
+    stop_file: Path | None = None,
+    consent_token: str = "",
+    clock: Callable[[], float] = time.monotonic,
+    sleeper: Callable[[float], None] = time.sleep,
+) -> dict[str, Any]:
     """Require both process environment and per-call consent, even through Python API."""
-    if (consent_token != "I_UNDERSTAND_LIVE_ORDERS" or
-            os.environ.get("LIQUIDITY_MM_LIVE") != "YES"):
-        raise LiveSafetyError("LIVE requires explicit environment and call-level consent")
+    if (
+        consent_token != "I_UNDERSTAND_LIVE_ORDERS"
+        or os.environ.get("LIQUIDITY_MM_LIVE") != "YES"
+    ):
+        raise LiveSafetyError(
+            "LIVE requires explicit environment and call-level consent"
+        )
     limits.validate(config)
     if out.exists():
         raise LiveSafetyError("Live output directory must not already exist")
@@ -625,11 +845,19 @@ def run_live(config: Config, limits: LiveLimits, out: Path, *, venue: LiveVenue 
         audit = DurableAudit(out / "live_audit.jsonl")
         if exchange is None:
             exchange = KrakenSpotVenue()
-        controller = LiveController(config, limits, exchange, audit, stop_file=stop_file,
-                                    clock=clock, sleeper=sleeper)
+        controller = LiveController(
+            config,
+            limits,
+            exchange,
+            audit,
+            stop_file=stop_file,
+            clock=clock,
+            sleeper=sleeper,
+        )
         result = controller.run()
         (out / "live_report.json").write_text(
-            json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8")
+            json.dumps(result, sort_keys=True, indent=2) + "\n", encoding="utf-8"
+        )
         return result
     finally:
         if audit is not None:
@@ -642,35 +870,47 @@ def run_live(config: Config, limits: LiveLimits, out: Path, *, venue: LiveVenue 
 def public_check(config: Config, *, exchange: Any | None = None) -> dict[str, Any]:
     """Check Kraken public market and book endpoints without any credentials or writes."""
     owned = exchange is None
-    if owned:
+    client: Any = exchange
+    if client is None:
         try:
-            import ccxt  # type: ignore[import-not-found]
+            import ccxt
         except ImportError as exc:
-            raise LiveSafetyError("Install the optional marketdata dependency (ccxt)") from exc
-        exchange = ccxt.kraken({
-            "enableRateLimit": True,
-            "timeout": 10000,
-            "options": {"defaultType": "spot"},
-        })
+            raise LiveSafetyError(
+                "Install the optional marketdata dependency (ccxt)"
+            ) from exc
+        client = ccxt.kraken(
+            {
+                "enableRateLimit": True,
+                "timeout": 10000,
+                "options": {"defaultType": "spot"},
+            }
+        )
     try:
-        _checked_call("public_market_catalog", exchange.load_markets)
-        market = _checked_call("public_market_metadata", exchange.market, config.symbol)
+        _checked_call("public_market_catalog", client.load_markets)
+        market = _checked_call("public_market_metadata", client.market, config.symbol)
         if market.get("spot") is not True or market.get("active") is not True:
             raise LiveSafetyError("Public market is not active spot")
-        book = _checked_call("public_order_book", exchange.fetch_order_book,
-                             config.symbol, limit=5)
+        book = _checked_call(
+            "public_order_book", client.fetch_order_book, config.symbol, limit=5
+        )
         if not isinstance(book, dict) or not book.get("bids") or not book.get("asks"):
             raise LiveSafetyError("Public order book is unavailable")
         bid, ask = dec(str(book["bids"][0][0])), dec(str(book["asks"][0][0]))
         if bid <= 0 or ask <= bid:
             raise LiveSafetyError("Invalid public bid/ask")
-        return {"mode": "PUBLIC_ONLY_CHECK", "symbol": config.symbol,
-                "market_catalog": "ok", "order_book": "ok",
-                "best_bid": str(bid), "best_ask": str(ask),
-                "uses_api_credentials": False, "can_submit_real_orders": False}
+        return {
+            "mode": "PUBLIC_ONLY_CHECK",
+            "symbol": config.symbol,
+            "market_catalog": "ok",
+            "order_book": "ok",
+            "best_bid": str(bid),
+            "best_ask": str(ask),
+            "uses_api_credentials": False,
+            "can_submit_real_orders": False,
+        }
     finally:
         if owned:
-            exchange.close()
+            client.close()
 
 
 def live_check(config: Config, *, venue: LiveVenue | None = None) -> dict[str, Any]:
@@ -686,14 +926,20 @@ def live_check(config: Config, *, venue: LiveVenue | None = None) -> dict[str, A
         raw = _checked_call("private_balances", exchange.balance)
         base, _ = _balances(raw, base_code)
         quote, _ = _balances(raw, quote_code)
-        fee_fraction = _checked_call("private_maker_fee", exchange.maker_fee_fraction,
-                                     config.symbol)
+        fee_fraction = _checked_call(
+            "private_maker_fee", exchange.maker_fee_fraction, config.symbol
+        )
         if not D("0") <= fee_fraction <= D("0.05"):
             raise LiveSafetyError("Invalid exchange-specific maker fee")
-        return {"mode": "READ_ONLY_LIVE_CHECK", "symbol": config.symbol,
-                "market_spot": True, "open_orders": 0,
-                "base_total": str(base), "quote_total": str(quote),
-                "account_maker_fee_bps": str(fee_fraction * D("10000")),
-                "can_submit_real_orders": False}
+        return {
+            "mode": "READ_ONLY_LIVE_CHECK",
+            "symbol": config.symbol,
+            "market_spot": True,
+            "open_orders": 0,
+            "base_total": str(base),
+            "quote_total": str(quote),
+            "account_maker_fee_bps": str(fee_fraction * D("10000")),
+            "can_submit_real_orders": False,
+        }
     finally:
         exchange.close()

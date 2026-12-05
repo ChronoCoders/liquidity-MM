@@ -13,7 +13,7 @@ from .config import Config
 from .dashboard import state_for_tick, write_state
 from .engine import MakerEngine
 from .feed import replay_file
-from .model import D, record_json
+from .model import D, DataGap, MarketTick, record_json
 
 
 MAX_BACKTEST_BYTES = 128 * 1024 * 1024
@@ -86,9 +86,15 @@ def _check_captured_run(source: Path) -> bool:
     audit_path = source.parent / "events.jsonl"
     report_path = source.parent / "report.json"
     if not audit_path.is_file() or not report_path.is_file():
-        raise ValueError("Captured run must have finalized events.jsonl and report.json")
-    if audit_path.stat().st_size > 64 * 1024 * 1024 or report_path.stat().st_size > 2_000_000:
+        raise ValueError(
+            "Captured run must have finalized events.jsonl and report.json"
+        )
+    if (
+        audit_path.stat().st_size > 64 * 1024 * 1024
+        or report_path.stat().st_size > 2_000_000
+    ):
         raise ValueError("Captured audit files exceed limits")
+    audit_errors = 0
     with audit_path.open(encoding="utf-8") as handle:
         for n, line in enumerate(handle, 1):
             if not line.strip():
@@ -99,8 +105,14 @@ def _check_captured_run(source: Path) -> bool:
                 raise ValueError(f"Malformed captured audit event at line {n}") from exc
             if not isinstance(event, dict) or "event" not in event:
                 raise ValueError(f"Invalid captured audit event at line {n}")
-            if event["event"] == "data_error":
-                raise ValueError("Source run has transport errors omitted from tick-only replay")
+            audit_errors += event["event"] == "data_error"
+    # Every failed poll must also be in the tick log, or replay would run
+    # through an interval the captured engine spent paused.
+    recorded_gaps = sum(isinstance(item, DataGap) for item in replay_file(source))
+    if recorded_gaps != audit_errors:
+        raise ValueError(
+            "Source run has transport errors omitted from tick-only replay"
+        )
     try:
         report = json.loads(report_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as exc:
@@ -112,13 +124,25 @@ def _check_captured_run(source: Path) -> bool:
     return True
 
 
-def _run_one(filename: Path, config: Config, *,
-             trace_queue: bool = False) -> tuple[MakerEngine, list[dict[str, str]], object]:
-    engine = MakerEngine(config, require_verified_flow=True, queue_model=True,
-                         trace_queue=trace_queue)
+def _run_one(
+    filename: Path, config: Config, *, trace_queue: bool = False
+) -> tuple[MakerEngine, list[dict[str, str]], MarketTick | None]:
+    engine = MakerEngine(
+        config, require_verified_flow=True, queue_model=True, trace_queue=trace_queue
+    )
     history: deque[dict[str, str]] = deque(maxlen=120)
     last_tick = None
-    for index, tick in enumerate(replay_file(filename), start=1):
+    index = 0
+    for item in replay_file(filename):
+        if isinstance(item, DataGap):
+            engine.on_data_error(item.timestamp, item.description)
+            if engine.halt_reason:
+                raise ValueError(
+                    f"Backtest halted after tick {index}: {engine.halt_reason}"
+                )
+            continue
+        tick = item
+        index += 1
         if index > MAX_BACKTEST_TICKS:
             raise ValueError(f"Backtest exceeds {MAX_BACKTEST_TICKS} tick limit")
         if tick.book_bids is None or tick.book_asks is None:
@@ -128,7 +152,10 @@ def _run_one(filename: Path, config: Config, *,
         if index == 1 and tick.trade_feed_status == "bootstrap":
             pass  # History seed: included for mid reference, never fills or quotes.
         elif tick.trade_feed_status != "complete" or not tick.external_flow_available:
-            raise ValueError(f"Backtest tick {index} has incomplete verified trade flow")
+            raise ValueError(
+                f"Backtest tick {index} has incomplete verified trade flow"
+            )
+        engine.on_data_recovered()
         engine.on_tick(tick)
         last_tick = tick
         history.append({"timestamp": tick.timestamp.isoformat(), "mid": str(tick.mid)})
@@ -141,9 +168,14 @@ def _run_one(filename: Path, config: Config, *,
     return engine, list(history), last_tick
 
 
-def run_backtest(config: Config, *, filename: str | Path, out: str | Path,
-                 fee_grid: str | None = None,
-                 adverse_cost_grid: str = "0,1,5,10") -> dict[str, object]:
+def run_backtest(
+    config: Config,
+    *,
+    filename: str | Path,
+    out: str | Path,
+    fee_grid: str | None = None,
+    adverse_cost_grid: str = "0,1,5,10",
+) -> dict[str, object]:
     """Re-run the entire paper engine for every fee setting, never adjust PnL post hoc.
 
     Requires individual executions and displayed depth for every input tick.
@@ -168,56 +200,89 @@ def run_backtest(config: Config, *, filename: str | Path, out: str | Path,
         scenario_config = replace(config, maker_fee_bps=fee)
         engine, history, last_tick = _run_one(source, scenario_config)
         report = engine.report()
-        results.append(record_json({
-            "maker_fee_bps": fee, "paper_fills_count": report["paper_fills_count"],
-            "pnl_quote": report["mark_to_market_pnl_quote"],
-            "fee_paid_quote": report["fee_paid_quote"],
-            "turnover_quote": report["paper_turnover_quote"],
-            "excess_vs_hold_quote": report["pnl_excess_vs_hold_quote"],
-            "max_drawdown_quote": report["max_equity_drawdown_quote"],
-            "placements": report["placements"],
-        }))
+        results.append(
+            record_json(
+                {
+                    "maker_fee_bps": fee,
+                    "paper_fills_count": report["paper_fills_count"],
+                    "pnl_quote": report["mark_to_market_pnl_quote"],
+                    "fee_paid_quote": report["fee_paid_quote"],
+                    "turnover_quote": report["paper_turnover_quote"],
+                    "excess_vs_hold_quote": report["pnl_excess_vs_hold_quote"],
+                    "max_drawdown_quote": report["max_equity_drawdown_quote"],
+                    "placements": report["placements"],
+                }
+            )
+        )
         if primary is None:
             primary = (engine, history, last_tick)
-    assert primary is not None
+    if primary is None:
+        raise ValueError("Backtest requires at least one scenario")
     engine, history, last_tick = primary
     # Export only after all scenarios validate. Guarded destination was empty.
     destination.mkdir(parents=True, exist_ok=True)
     from .cli import export  # Defer to avoid module import cycle.
+
     export(engine, destination)
-    write_state(destination, state_for_tick(engine, last_tick, history,
-                                           source_label="BACKTEST REPLAY (SOURCE UNVERIFIED)"))
-    manifest = record_json({
-        "mode": "PAPER_ONLY", "input_file_sha256": _digest_file(source),
-        "input_file_name": source.name, "tick_count": engine.processed_ticks,
-        "baseline_maker_fee_bps": fees[0], "scenario_count": len(fees),
-        "verified_public_executions_required": True, "displayed_depth_required": True,
-        "captured_run_audit_checked": captured_audit_checked,
-        "error_policy": "reject_missing_data_or_halt_no_truncation",
-        "limitations": (
-            "No exchange order queue priority, hidden liquidity, actual fills, latency, "
-            "or market impact. Standalone JSONL files may omit transport errors. "
-            "Fee scenarios re-run the same hypothetical execution "
-            "model and do not establish future profitability."
+    write_state(
+        destination,
+        state_for_tick(
+            engine,
+            last_tick,
+            history,
+            source_label="BACKTEST REPLAY (SOURCE UNVERIFIED)",
         ),
-    })
+    )
+    manifest = record_json(
+        {
+            "mode": "PAPER_ONLY",
+            "input_file_sha256": _digest_file(source),
+            "input_file_name": source.name,
+            "tick_count": engine.processed_ticks,
+            "baseline_maker_fee_bps": fees[0],
+            "scenario_count": len(fees),
+            "verified_public_executions_required": True,
+            "displayed_depth_required": True,
+            "captured_run_audit_checked": captured_audit_checked,
+            "error_policy": "reject_missing_data_or_halt_no_truncation",
+            "limitations": (
+                "No exchange order queue priority, hidden liquidity, actual fills, latency, "
+                "or market impact. Standalone JSONL files may omit transport errors. "
+                "Fee scenarios re-run the same hypothetical execution "
+                "model and do not establish future profitability."
+            ),
+        }
+    )
     (destination / "backtest_manifest.json").write_text(
         json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
     baseline_report = engine.report()
     baseline_pnl = D(baseline_report["mark_to_market_pnl_quote"])
     notional = D(baseline_report["paper_turnover_quote"])
-    stress_results = [record_json({
-        "additional_adverse_cost_bps": bps,
-        "additional_assumed_cost_quote": notional * bps / D("10000"),
-        "pnl_after_assumed_cost_quote": baseline_pnl - notional * bps / D("10000"),
-        "paper_fills_held_fixed": True,
-        "method": "Ex-post sensitivity only, not a re-simulation or measured exchange slippage",
-    }) for bps in stress_levels]
-    scenario_data = {"mode": "PAPER_ONLY", "scenarios": results,
-                     "adverse_execution_cost_stress": stress_results}
+    stress_results = [
+        record_json(
+            {
+                "additional_adverse_cost_bps": bps,
+                "additional_assumed_cost_quote": notional * bps / D("10000"),
+                "pnl_after_assumed_cost_quote": baseline_pnl
+                - notional * bps / D("10000"),
+                "paper_fills_held_fixed": True,
+                "method": "Ex-post sensitivity only, not a re-simulation or measured exchange slippage",
+            }
+        )
+        for bps in stress_levels
+    ]
+    scenario_data = {
+        "mode": "PAPER_ONLY",
+        "scenarios": results,
+        "adverse_execution_cost_stress": stress_results,
+    }
     (destination / "scenarios.json").write_text(
         json.dumps(scenario_data, indent=2, sort_keys=True) + "\n", encoding="utf-8"
     )
-    return {"manifest": manifest, "baseline": baseline_report, "scenarios": results,
-            "adverse_execution_cost_stress": stress_results}
+    return {
+        "manifest": manifest,
+        "baseline": baseline_report,
+        "scenarios": results,
+        "adverse_execution_cost_stress": stress_results,
+    }

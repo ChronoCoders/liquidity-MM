@@ -1,22 +1,27 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "liquidity-mm"
-version = "0.6.1"
+dynamic = ["version"]
 description = "Risk-controlled, market making with opt-in Kraken Spot execution and paper research"
 readme = "README.md"
 requires-python = ">=3.11"
-license = {text = "MIT"}
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [{name = "Liquidity MM contributors"}]
 dependencies = []
 
 [project.optional-dependencies]
 marketdata = ["ccxt>=4.5.95,<4.6"]
+dev = ["ruff==0.17.6", "mypy==2.4.1", "pip-audit==2.10.1"]
 
 [project.scripts]
 liquidity-mm = "liquidity_mm.cli:main"
+
+[tool.setuptools.dynamic]
+version = {attr = "liquidity_mm.__version__"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
@@ -26,3 +31,26 @@ liquidity_mm = ["dashboard.html"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.ruff]
+target-version = "py311"
+
+[tool.ruff.lint]
+# Pyflakes and core errors, plus the project's Python rules: no bare except or
+# except-pass, no assert for runtime checks, no eval/exec, no shell=True, no
+# pickle, no print outside the command-line entry point.
+select = ["E4", "E7", "E9", "F", "S101", "S102", "S110", "S112", "S301", "S307",
+          "S602", "S604", "T201"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["S101"]
+"src/liquidity_mm/cli.py" = ["T201"]
+
+[tool.mypy]
+strict = true
+files = ["src"]
+
+# CCXT ships no type information; its results are typed at the adapter boundary.
+[[tool.mypy.overrides]]
+module = ["ccxt", "ccxt.*"]
+ignore_missing_imports = true

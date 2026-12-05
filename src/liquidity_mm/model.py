@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, ROUND_DOWN, ROUND_UP
 from enum import Enum
-from typing import Any
+from typing import Any, overload
 
 
 D = Decimal
@@ -64,9 +64,17 @@ class BookLevel:
     quantity: Decimal
 
     def __post_init__(self) -> None:
-        if not isinstance(self.price, Decimal) or not self.price.is_finite() or self.price <= 0:
+        if (
+            not isinstance(self.price, Decimal)
+            or not self.price.is_finite()
+            or self.price <= 0
+        ):
             raise ValueError("Book level price must be finite and positive")
-        if not isinstance(self.quantity, Decimal) or not self.quantity.is_finite() or self.quantity <= 0:
+        if (
+            not isinstance(self.quantity, Decimal)
+            or not self.quantity.is_finite()
+            or self.quantity <= 0
+        ):
             raise ValueError("Book level quantity must be finite and positive")
 
 
@@ -95,12 +103,14 @@ class MarketTick:
         if not isinstance(self.external_flow_available, bool):
             raise ValueError("external_flow_available must be a boolean")
         if not self.external_flow_available and (
-            self.external_buy_base != 0 or self.external_sell_base != 0
+            self.external_buy_base != 0
+            or self.external_sell_base != 0
             or bool(self.external_trades)
         ):
             raise ValueError("Missing external trade feed cannot provide trade volume")
         if self.public_24h_base_volume is not None and (
-            not self.public_24h_base_volume.is_finite() or self.public_24h_base_volume < 0
+            not self.public_24h_base_volume.is_finite()
+            or self.public_24h_base_volume < 0
         ):
             raise ValueError("public_24h_base_volume must be nonnegative and finite")
         for side_name, levels, descending, best in (
@@ -116,8 +126,8 @@ class MarketTick:
                 if not isinstance(level, BookLevel):
                     raise ValueError("Invalid book depth element")
                 if previous is not None and (
-                    (descending and level.price >= previous) or
-                    (not descending and level.price <= previous)
+                    (descending and level.price >= previous)
+                    or (not descending and level.price <= previous)
                 ):
                     raise ValueError(f"Unsorted or repeated {side_name} depth")
                 previous = level.price
@@ -150,7 +160,10 @@ class MarketTick:
                     raise ValueError("Duplicate external trade ID within market tick")
                 if trade.timestamp > self.timestamp:
                     raise ValueError("External trade is newer than the market tick")
-                if previous_trade_time is not None and trade.timestamp < previous_trade_time:
+                if (
+                    previous_trade_time is not None
+                    and trade.timestamp < previous_trade_time
+                ):
                     raise ValueError("External trade timestamps must be monotonic")
                 previous_trade_time = trade.timestamp
                 ids.add(trade.trade_id)
@@ -162,14 +175,20 @@ class MarketTick:
                 raise ValueError("External sell volume does not match trade events")
             if self.external_buy_high != (max(t.price for t in buys) if buys else None):
                 raise ValueError("External buy price bound does not match trade events")
-            if self.external_sell_low != (min(t.price for t in sells) if sells else None):
-                raise ValueError("External sell price bound does not match trade events")
+            if self.external_sell_low != (
+                min(t.price for t in sells) if sells else None
+            ):
+                raise ValueError(
+                    "External sell price bound does not match trade events"
+                )
         for side, volume, limit in (
             ("buy", self.external_buy_base, self.external_buy_high),
             ("sell", self.external_sell_base, self.external_sell_low),
         ):
             if volume and (limit is None or not limit.is_finite() or limit <= 0):
-                raise ValueError(f"External {side} volume requires a positive price bound")
+                raise ValueError(
+                    f"External {side} volume requires a positive price bound"
+                )
             if limit is not None and (not limit.is_finite() or limit <= 0):
                 raise ValueError(f"External {side} price bound invalid")
 
@@ -180,6 +199,20 @@ class MarketTick:
     @property
     def spread_bps(self) -> Decimal:
         return (self.best_ask - self.best_bid) / self.mid * D("10000")
+
+
+@dataclass(frozen=True)
+class DataGap:
+    """A failed market data poll, recorded in the capture where it happened."""
+
+    timestamp: datetime
+    description: str
+
+    def __post_init__(self) -> None:
+        if self.timestamp.tzinfo is None or self.timestamp.utcoffset() is None:
+            raise ValueError("Data gap timestamp must include timezone")
+        if not self.description:
+            raise ValueError("Data gap requires a description")
 
 
 @dataclass(frozen=True)
@@ -197,9 +230,12 @@ class Order:
     quantity: Decimal
     remaining: Decimal
     created_at: datetime
-    # Only a conservative snapshot-based estimate. Never claim true queue position.
+    # Snapshot-based estimate, never a true queue position. queue_ahead_base is
+    # always queue_better_base + queue_same_base while both are known.
     queue_ahead_base: Decimal | None = None
     queue_status: str = "disabled"
+    queue_better_base: Decimal | None = None
+    queue_same_base: Decimal | None = None
     arrival_mid: Decimal | None = None
 
 
@@ -225,6 +261,10 @@ def parse_time(value: str) -> datetime:
     return parsed.astimezone(timezone.utc)
 
 
+@overload
+def record_json(value: dict[str, Any]) -> dict[str, Any]: ...
+@overload
+def record_json(value: Any) -> Any: ...
 def record_json(value: Any) -> Any:
     """Return plain JSON-compatible values without silent numeric conversions."""
     if isinstance(value, Decimal):

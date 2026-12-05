@@ -15,7 +15,12 @@ from liquidity_mm.broker import PaperBroker
 from liquidity_mm.cli import main
 from liquidity_mm.config import Config
 from liquidity_mm.engine import MakerEngine
-from liquidity_mm.feed import CcxtPublicFeed, replay_file, synthetic_feed, tick_from_record
+from liquidity_mm.feed import (
+    CcxtPublicFeed,
+    replay_file,
+    synthetic_feed,
+    tick_from_record,
+)
 from liquidity_mm.model import D, MarketTick, Quote, Side, ceil_step, dec, floor_step
 from liquidity_mm.strategy import InventoryMaker
 
@@ -24,17 +29,29 @@ T0 = datetime(2026, 1, 1, tzinfo=timezone.utc)
 
 
 def tick(second: int = 0, *, bid: str = "99", ask: str = "101", **kwargs) -> MarketTick:
-    return MarketTick(T0 + timedelta(seconds=second), "BTC/USDT", D(bid), D(ask), **kwargs)
+    return MarketTick(
+        T0 + timedelta(seconds=second), "BTC/USDT", D(bid), D(ask), **kwargs
+    )
 
 
 def c(**changes) -> Config:
-    return replace(Config(
-        price_tick=D("0.01"), amount_step=D("0.001"), min_order_notional=D("1"),
-        initial_base=D("1"), initial_quote=D("1000"), target_base=D("1"),
-        max_base=D("2"), base_order_amount=D("0.1"), half_spread_bps=D("10"),
-        maker_fee_bps=D("2"), quote_refresh_bps=D("1"),
-        max_market_spread_bps=D("300"),
-    ), **changes)
+    return replace(
+        Config(
+            price_tick=D("0.01"),
+            amount_step=D("0.001"),
+            min_order_notional=D("1"),
+            initial_base=D("1"),
+            initial_quote=D("1000"),
+            target_base=D("1"),
+            max_base=D("2"),
+            base_order_amount=D("0.1"),
+            half_spread_bps=D("10"),
+            maker_fee_bps=D("2"),
+            quote_refresh_bps=D("1"),
+            max_market_spread_bps=D("300"),
+        ),
+        **changes,
+    )
 
 
 class DomainTests(unittest.TestCase):
@@ -85,10 +102,14 @@ class DomainTests(unittest.TestCase):
                 Config.from_file(file)
 
     def test_read_tick(self):
-        got = tick_from_record({
-            "timestamp": "2026-01-01T00:00:00Z", "symbol": "BTC/USDT",
-            "best_bid": "99", "best_ask": "101",
-        })
+        got = tick_from_record(
+            {
+                "timestamp": "2026-01-01T00:00:00Z",
+                "symbol": "BTC/USDT",
+                "best_bid": "99",
+                "best_ask": "101",
+            }
+        )
         self.assertEqual(got.mid, D("100"))
 
     def test_replay_invalid_line_reported(self):
@@ -122,7 +143,9 @@ class StrategyTests(unittest.TestCase):
         initial = strategy.generate(tick(), D("1"))
         strategy.update_market(tick(3, bid="105", ask="107"))
         widened = strategy.generate(tick(3, bid="105", ask="107"), D("1"))
-        self.assertGreater(widened[1].price - widened[0].price, initial[1].price - initial[0].price)
+        self.assertGreater(
+            widened[1].price - widened[0].price, initial[1].price - initial[0].price
+        )
 
 
 class BrokerTests(unittest.TestCase):
@@ -148,13 +171,9 @@ class BrokerTests(unittest.TestCase):
     def test_external_trade_bound_and_volume_required(self):
         broker = PaperBroker(c(max_fill_participation=D("0.25")))
         broker.place(Quote(Side.BUY, D("99"), D("0.1")), tick())
-        no_fill = tick(
-            3, external_sell_base=D("1"), external_sell_low=D("99.01")
-        )
+        no_fill = tick(3, external_sell_base=D("1"), external_sell_low=D("99.01"))
         self.assertEqual(broker.process_external_flow(no_fill), [])
-        fill = tick(
-            6, external_sell_base=D("0.08"), external_sell_low=D("98")
-        )
+        fill = tick(6, external_sell_base=D("0.08"), external_sell_low=D("98"))
         fills = broker.process_external_flow(fill)
         self.assertEqual(len(fills), 1)
         self.assertEqual(fills[0].quantity, D("0.02"))
@@ -164,17 +183,17 @@ class BrokerTests(unittest.TestCase):
         broker = PaperBroker(c())
         buy = broker.place(Quote(Side.BUY, D("99"), D("0.1")), tick())
         self.assertIsNotNone(buy)
-        fills = broker.process_external_flow(tick(
-            3, external_sell_base=D("1"), external_sell_low=D("98")
-        ))
+        fills = broker.process_external_flow(
+            tick(3, external_sell_base=D("1"), external_sell_low=D("98"))
+        )
         self.assertEqual(fills[0].fee_quote, D("0.00198"))
         self.assertEqual(broker.base_balance, D("1.1"))
         self.assertEqual(broker.quote_balance, D("990.09802"))
         sell = broker.place(Quote(Side.SELL, D("101"), D("0.1")), tick(6))
         self.assertIsNotNone(sell)
-        broker.process_external_flow(tick(
-            9, external_buy_base=D("1"), external_buy_high=D("102")
-        ))
+        broker.process_external_flow(
+            tick(9, external_buy_base=D("1"), external_buy_high=D("102"))
+        )
         self.assertEqual(broker.base_balance, D("1.0"))
         self.assertEqual(broker.quote_balance, D("1000.19600"))
 
@@ -203,10 +222,18 @@ class BrokerTests(unittest.TestCase):
         self.assertIsNotNone(placed)
         killed = broker.cancel_non_post_only(tick(3, bid="97", ask="98"))
         self.assertEqual(killed, [placed.order_id])
-        self.assertEqual(broker.process_external_flow(tick(
-            3, bid="97", ask="98", external_sell_base=D("1"),
-            external_sell_low=D("90"),
-        )), [])
+        self.assertEqual(
+            broker.process_external_flow(
+                tick(
+                    3,
+                    bid="97",
+                    ask="98",
+                    external_sell_base=D("1"),
+                    external_sell_low=D("90"),
+                )
+            ),
+            [],
+        )
 
 
 class EngineTests(unittest.TestCase):
@@ -217,6 +244,7 @@ class EngineTests(unittest.TestCase):
                 engine.on_tick(item)
             engine.close()
             return engine.report(), engine.events
+
         self.assertEqual(run(), run())
 
     def test_report_separates_external_from_paper(self):
@@ -224,9 +252,7 @@ class EngineTests(unittest.TestCase):
         engine.on_tick(tick())
         book = engine.broker.get(Side.BUY)
         self.assertIsNotNone(book)
-        engine.on_tick(tick(
-            3, external_sell_base=D("1"), external_sell_low=D("80")
-        ))
+        engine.on_tick(tick(3, external_sell_base=D("1"), external_sell_low=D("80")))
         report = engine.report()
         self.assertEqual(report["rolling_5m_external_base"], "1")
         self.assertEqual(report["exchange_reported_volume_includes_paper_fills"], False)
@@ -262,7 +288,9 @@ class EngineTests(unittest.TestCase):
         self.assertFalse(engine.broker.orders)
 
     def test_max_drawdown_halts(self):
-        engine = MakerEngine(c(max_drawdown_quote=D("1"), max_tick_change_bps=D("1000")))
+        engine = MakerEngine(
+            c(max_drawdown_quote=D("1"), max_tick_change_bps=D("1000"))
+        )
         engine.on_tick(tick())
         engine.on_tick(tick(3, bid="94", ask="96"))
         self.assertEqual(engine.halt_reason, "max_drawdown")
@@ -283,7 +311,6 @@ class EngineTests(unittest.TestCase):
         engine.on_tick(tick(3, bid="99.2", ask="101.2"))
         self.assertEqual(engine.broker.placements, placements)
 
-
     def test_missing_volume_is_null_not_zero(self):
         engine = MakerEngine(c())
         engine.on_tick(replace(tick(), external_flow_available=False))
@@ -302,9 +329,9 @@ class EngineTests(unittest.TestCase):
         self.assertEqual(report["rolling_5m_flow_data_coverage"], "partial")
 
     def test_observed_drawdown_is_peak_to_trough_not_current(self):
-        engine = MakerEngine(c(
-            max_drawdown_quote=D("1000"), max_tick_change_bps=D("1500")
-        ))
+        engine = MakerEngine(
+            c(max_drawdown_quote=D("1000"), max_tick_change_bps=D("1500"))
+        )
         engine.on_tick(tick())
         engine.on_tick(tick(3, bid="95", ask="97"))
         down = D(engine.report()["max_equity_drawdown_quote"])
@@ -314,10 +341,14 @@ class EngineTests(unittest.TestCase):
 
     def test_no_lookahead_fill_on_first_tick(self):
         engine = MakerEngine(c())
-        engine.on_tick(tick(
-            external_buy_base=D("10"), external_buy_high=D("130"),
-            external_sell_base=D("10"), external_sell_low=D("70"),
-        ))
+        engine.on_tick(
+            tick(
+                external_buy_base=D("10"),
+                external_buy_high=D("130"),
+                external_sell_base=D("10"),
+                external_sell_low=D("70"),
+            )
+        )
         self.assertEqual(len(engine.broker.fills), 0)
 
     def test_synthetic_invariants(self):
@@ -351,31 +382,52 @@ class EngineTests(unittest.TestCase):
 
     def test_parser_rejects_timezone_free_timestamp(self):
         with self.assertRaisesRegex(ValueError, "UTC offset"):
-            tick_from_record({
-                "timestamp": "2026-01-01T00:00:00", "symbol": "BTC/USDT",
-                "best_bid": "99", "best_ask": "101",
-            })
+            tick_from_record(
+                {
+                    "timestamp": "2026-01-01T00:00:00",
+                    "symbol": "BTC/USDT",
+                    "best_bid": "99",
+                    "best_ask": "101",
+                }
+            )
 
     def test_replay_cli_exports(self):
         with tempfile.TemporaryDirectory() as root:
             src = Path(root) / "ticks.jsonl"
             out = Path(root) / "out"
             from liquidity_mm.feed import synthetic_feed
+
             source = list(synthetic_feed("BTC/USDT", count=2))
-            src.write_text("\n".join(json.dumps({
-                "timestamp": t.timestamp.isoformat(), "symbol": t.symbol,
-                "best_bid": str(t.best_bid), "best_ask": str(t.best_ask),
-                "external_buy_base": str(t.external_buy_base),
-                "external_sell_base": str(t.external_sell_base),
-                "external_buy_high": (
-                    str(t.external_buy_high) if t.external_buy_high is not None else None
-                ),
-                "external_sell_low": (
-                    str(t.external_sell_low) if t.external_sell_low is not None else None
-                ),
-            }) for t in source) + "\n")
+            src.write_text(
+                "\n".join(
+                    json.dumps(
+                        {
+                            "timestamp": t.timestamp.isoformat(),
+                            "symbol": t.symbol,
+                            "best_bid": str(t.best_bid),
+                            "best_ask": str(t.best_ask),
+                            "external_buy_base": str(t.external_buy_base),
+                            "external_sell_base": str(t.external_sell_base),
+                            "external_buy_high": (
+                                str(t.external_buy_high)
+                                if t.external_buy_high is not None
+                                else None
+                            ),
+                            "external_sell_low": (
+                                str(t.external_sell_low)
+                                if t.external_sell_low is not None
+                                else None
+                            ),
+                        }
+                    )
+                    for t in source
+                )
+                + "\n"
+            )
             with redirect_stdout(io.StringIO()):
-                self.assertEqual(main(["replay", "--file", str(src), "--out", str(out)]), 0)
+                self.assertEqual(
+                    main(["replay", "--file", str(src), "--out", str(out)]), 0
+                )
             self.assertTrue((out / "report.json").exists())
             self.assertTrue((out / "events.jsonl").exists())
             self.assertTrue((out / "paper_fills.csv").exists())
