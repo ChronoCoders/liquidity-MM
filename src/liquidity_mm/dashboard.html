@@ -412,7 +412,8 @@ function render(d){
   set('s-bid-size',b0?fmt(b0.quantity,4)+' BTC':'');set('s-ask-size',a0?fmt(a0.quantity,4)+' BTC':'');
   set('s-equity',fmt(r.ending_equity_quote,2,2));setPnl('s-pnl',r.mark_to_market_pnl_quote);setPnl('s-excess',r.pnl_excess_vs_hold_quote);
   const halted=!!r.halt_reason;
-  $('s-engine').innerHTML=halted?`<span class="badge bad">Halted</span>`:`<span class="badge ok">Running</span>`;
+  const age=(Date.now()-Date.parse(d.snapshot_generated_at))/1000;const ended=(d.recent_events||[]).at(-1)?.event==='shutdown';
+  $('s-engine').innerHTML=halted?'<span class="badge bad">Halted</span>':ended?'<span class="badge info">Finished</span>':age<20?'<span class="badge ok">Running</span>':'<span class="badge warn">Not updating</span>';
   set('s-ticks',halted?str(r.halt_reason):`${str(r.ticks)} ticks · ${str(r.open_orders)} open quotes`);
   renderBook(m,orders);renderTape(m);
   $('feed').innerHTML=feedBadge(r.trade_feed_status||m.trade_feed_status);
@@ -428,7 +429,6 @@ function render(d){
     return `<div class="ev"><span class="tag ${kind}">${esc(str(e.event).replace('_',' '))}</span><span class="d">${esc(detail)}</span><span class="tm">${esc(hms(e.timestamp))}</span></div>`}).join('')||'<div class="empty">No events yet</div>';
   $('perf-metrics').innerHTML=[['Opening inventory PnL',signed(r.pnl_opening_inventory_mark_quote),tone(r.pnl_opening_inventory_mark_quote)],['Paper fill contribution',signed(r.pnl_paper_fills_at_end_mark_before_fees_quote),tone(r.pnl_paper_fills_at_end_mark_before_fees_quote)],['Paper fees',fmt(r.fee_paid_quote,4)],['Excess vs hold',signed(r.pnl_excess_vs_hold_quote),tone(r.pnl_excess_vs_hold_quote)],['Arrival-mid shortfall',r.arrival_mid_shortfall_quote==null?'No fills yet':fmt(r.arrival_mid_shortfall_quote,4)],['Cost basis',basisLabel(r.cost_basis_status)]].map(([k,v,c])=>tile(k,v,'num '+(c||''))).join('');
   drawCharts();
-  const age=(Date.now()-Date.parse(d.snapshot_generated_at))/1000;const ended=(d.recent_events||[]).at(-1)?.event==='shutdown';
   $('status-dot').className='dot '+(ended?'':age<20?'ok':'stale');
   set('status-text',ended?`Run finished ${hms(d.snapshot_generated_at)} UTC`:age<20?`Live · updated ${Math.max(0,Math.round(age))}s ago`:`Stale · last update ${hms(d.snapshot_generated_at)} UTC`);
 }
