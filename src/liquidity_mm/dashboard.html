@@ -50,7 +50,7 @@ main{max-width:1680px;margin:0 auto;padding:18px 22px 8px;display:grid;gap:14px;
 
 #book{grid-column:span 3}#chart{grid-column:span 6;display:flex;flex-direction:column}#side{grid-column:span 3;display:grid;gap:14px;align-content:start}
 #activity{grid-column:span 7}#events-card{grid-column:span 5}
-#performance{grid-column:1/-1}#notes{grid-column:1/-1}
+#performance{grid-column:1/-1}
 
 /* Order book */
 .book-cols,.book-row{display:grid;grid-template-columns:1fr 1fr 1fr;padding:0 14px;text-align:right}
@@ -132,10 +132,78 @@ td.empty-cell{text-align:left;font-family:var(--sans);color:var(--faint)}
 tr.base td:first-child::after{content:" baseline";font:600 9.5px var(--sans);color:var(--paper);letter-spacing:.4px;text-transform:uppercase}
 .pos{color:var(--bid)}.neg{color:var(--ask)}
 
-#notes ul{margin:0;padding:12px 16px 14px 32px;display:grid;gap:5px;color:var(--muted);font-size:12px}
 footer{max-width:1680px;margin:0 auto;padding:8px 22px 22px;color:var(--faint);font-size:11px;display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap}
 
-@media(max-width:1280px){
+footer details{position:relative}
+footer summary{cursor:pointer;color:var(--muted);list-style:none}
+footer summary::-webkit-details-marker{display:none}
+footer summary::before{content:"\24D8  ";color:var(--paper)}
+footer details[open] ul{position:absolute;bottom:22px;left:0;width:min(640px,80vw);margin:0;padding:12px 16px 12px 30px;display:grid;gap:5px;
+  background:var(--panel);border:1px solid var(--line-2);border-radius:10px;color:var(--muted);font-size:12px;box-shadow:0 12px 40px rgba(0,0,0,.5);z-index:10}
+
+/* Desktop: the whole monitor fits the window; long panels scroll inside themselves */
+@media(min-width:1200px) and (min-height:560px){
+  html,body{height:100%;overflow:hidden}
+  body{display:flex;flex-direction:column}
+  header{position:static;flex:none;padding:9px 18px}
+  main{flex:1;min-height:0;max-width:none;width:100%;padding:10px 14px;gap:10px;
+    grid-template-rows:auto minmax(0,1.3fr) minmax(0,1fr)}
+  .card{display:flex;flex-direction:column;min-height:0}
+  .card>h2{flex:none;padding:8px 14px}
+  .stat{padding:8px 16px}.stat .v{font-size:15px;margin-top:2px}.stat.mid .v{font-size:22px}
+  #book{grid-column:span 3}
+  #asks,#bids{flex:1;min-height:0;overflow:hidden;display:flex;flex-direction:column}
+  #asks{justify-content:flex-end}
+  .book-cols{flex:none;padding-top:6px}
+  .spread-row,.book-foot{flex:none}
+  .spread-row{padding:6px 14px;margin:2px 0}
+  .book-foot{padding:6px 14px}
+  #chart{grid-column:span 6}
+  .chart-wrap{min-height:0}
+  #side{grid-column:span 3;min-height:0;display:flex;flex-direction:column;gap:10px}
+  #side>.card:first-child{flex:0 1 auto}
+  #side .kv{min-height:0;overflow:auto}
+  .book-foot div{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+  #side>.card:last-child{flex:1}
+  .kv div{padding:6px 14px}
+  .tape{flex:1;min-height:0;max-height:none}
+  #activity{grid-column:span 4}
+  #activity .tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+  #activity .tile:nth-child(4){border-left:0}
+  #activity .tile:nth-child(n+4){border-top:1px solid var(--line)}
+  #activity{overflow:auto}
+  #activity>h2{position:sticky;top:0;z-index:2;background:var(--panel)}
+  #activity td{white-space:nowrap}
+  #performance{grid-column:span 5}
+  #events-card{grid-column:span 3}
+  .events{flex:1;min-height:0;max-height:none}
+  .tile{padding:8px 14px}.tile .v{font-size:14px}
+  th,td{padding:6px 12px}
+  .perf{flex:1;min-height:0}
+  .perf>div{display:flex;flex-direction:column;min-height:0;overflow:auto}
+  .perf .chart-head{flex:none}
+  .eq-wrap{flex:1;height:auto;min-height:90px}
+  .perf .tiles{flex:none}
+  footer{flex:none;max-width:none;width:100%;padding:6px 16px 8px}
+}
+/* Shorter desktop windows (laptops): same layout, tighter density */
+@media(min-width:1200px) and (min-height:560px) and (max-height:860px){
+  header{padding:6px 16px}
+  main{padding:8px 12px;gap:8px}
+  .card>h2{padding:6px 12px;font-size:11px}
+  .stat{padding:6px 14px}.stat .v{font-size:14px}.stat.mid .v{font-size:19px}.stat .s{display:none}
+  .book-row,.tape-row{height:18px;font-size:11.5px}
+  .book-cols,.tape-cols{padding-top:4px;padding-bottom:2px}
+  .spread-row{padding:3px 12px}.book-foot{padding:4px 12px;gap:2px}
+  .kv div{padding:4px 12px}.kv b{font-size:12px}
+  .tile{padding:5px 12px}.tile .v{font-size:13px;margin-top:1px}
+  th,td{padding:4px 10px}
+  .ev{padding:4px 12px}
+  footer{padding:4px 14px 6px}
+  #side>.card:last-child{flex:1 0 110px}
+}
+
+@media(max-width:1199px),(max-width:1280px) and (max-height:559px){
   #summary{grid-template-columns:repeat(4,minmax(0,1fr))}.stat.mid{grid-column:span 2}
   .stat:nth-child(4){border-left:0}.stat:nth-child(n+4){border-top:1px solid var(--line)}
   #book{grid-column:span 4}#chart{grid-column:span 8}#side{grid-column:1/-1;grid-template-columns:1fr 1fr}
@@ -247,17 +315,15 @@ footer{max-width:1680px;margin:0 auto;padding:8px 22px 22px;color:var(--faint);f
   </div>
 </section>
 
-<section class="card" id="notes">
-  <h2>Read before using these numbers</h2>
+</main>
+<footer><details><summary>Read before using these numbers</summary>
   <ul>
     <li>This screen only reads local run files. It cannot send, cancel or change orders; the paper engine is configured through the CLI.</li>
     <li>Public order book snapshots do not reveal the real exchange queue. Paper fills are estimates, not executable PnL.</li>
     <li>Arrival-mid shortfall includes price drift and is not real exchange slippage. Costs and PnL are simulated, not trading advice.</li>
     <li>Opening-inventory cost basis defaults to unknown. Cost-basis realized and unrealized PnL is shown only when it can be computed without inventing an acquisition price.</li>
   </ul>
-</section>
-</main>
-<footer><span>Liquidity MM <span id="version-foot"></span> · labeled public, replay or synthetic data with a hypothetical paper engine</span><span>No credentials · no exchange order submission</span></footer>
+</details><span>Liquidity MM <span id="version-foot"></span> · labeled public, replay or synthetic data with a hypothetical paper engine · No credentials · no exchange order submission</span></footer>
 
 <script>
 'use strict';
@@ -287,8 +353,12 @@ function bookSide(id,rows,side,mine,maxTotal){
   $(id).innerHTML=html.join('')||'<div class="empty">No depth snapshot</div>';
 }
 
+const FIT='(min-width:1200px) and (min-height:560px)';
 function renderBook(m,orders){
-  const n=12,asks=(m.book_asks||[]).slice(0,n),bids=(m.book_bids||[]).slice(0,n);
+  const fit=matchMedia(FIT).matches;
+  const rowH=(document.querySelector('#asks .book-row')||{}).offsetHeight||22;
+  const n=fit?Math.max(3,Math.floor(Math.min($('asks').clientHeight,$('bids').clientHeight)/rowH)):12;
+  const asks=(m.book_asks||[]).slice(0,n),bids=(m.book_bids||[]).slice(0,n);
   const cum=rows=>rows.reduce((s,r)=>s+(num(r.quantity)||0),0);
   const maxTotal=Math.max(cum(asks),cum(bids))||1;
   const mine=new Set(orders.map(o=>str(num(o.price))));
@@ -396,7 +466,7 @@ async function refresh(){
   try{const res=await fetch('/api/state',{cache:'no-store'});if(!res.ok)throw Error('No state file');render(await res.json())}
   catch(e){$('status-dot').className='dot off';set('status-text',last?'Run state unavailable':'Waiting for run data')}
 }
-let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(drawCharts,120)});
+let resizeTimer;window.addEventListener('resize',()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(()=>{if(last)render(last)},120)});
 refresh();renderScenarios();setInterval(refresh,2000);setInterval(renderScenarios,15000);
 </script>
 </body>
