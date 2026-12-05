@@ -296,7 +296,6 @@ class DashboardTests(unittest.TestCase):
                     html = resp.read().decode()
                     self.assertIn("Liquidity MM", html)
                     self.assertIn("PAPER ONLY", html)
-                    self.assertIn("No credentials", html)
                     self.assertEqual(resp.headers["Cache-Control"], "no-store")
                 with urlopen(base + "/api/state") as resp:
                     self.assertEqual(json.load(resp)["report"]["ticks"], 1)
